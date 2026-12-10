@@ -1,0 +1,439 @@
+"""ASGI boundary for the fork. The browser app never sees an MCP transport request."""
+import asyncio
+import hmac
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+
+import anyio
+import demo
+from mcp import types
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.shared.message import ServerMessageMetadata
+from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
+from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, Response
+
+from .admission import Budget, Exchange, Session, post_key
+from .auth import origin_allowed, request_credential, source_address
+from .config import ConfigLoader
+from .results import Error, ToolError
+from .server import MateServer, result
+from .store import Store
+from .tokens import authenticate_digest
+
+
+log = logging.getLogger(__name__)
+_BODY_LIMIT = 128 * 1024
+_SESSION_LIMIT = 256
+_SESSION_IDLE = 1800
+_HANDSHAKE_IDLE = 30
+STREAM_DRAIN_SECONDS = 3
+SDK_STOP_SECONDS = 3
+
+
+class ProtocolError(Exception):
+    def __init__(self, status=400):
+        self.status = status
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate key")
+        obj[key] = value
+    return obj
+
+
+def _bad_constant(_):
+    raise ValueError("non-JSON number")
+
+
+def _once(headers, name):
+    values = headers.getlist(name)
+    if len(values) > 1:
+        raise ProtocolError()
+    return values[0] if values else None
+
+
+async def _body(scope, receive):
+    buf = bytearray()
+    try:
+        with anyio.fail_after(10):
+            async for data in Request(scope, receive).stream():
+                if len(buf) + len(data) > _BODY_LIMIT:
+                    raise ProtocolError(413)
+                buf.extend(data)
+        raw = json.loads(buf, object_pairs_hook=_unique_object, parse_constant=_bad_constant)
+        message = types.JSONRPCMessage.model_validate(raw).root
+        if isinstance(message, types.JSONRPCRequest):
+            # Both raw input and the Pydantic-normalized ID must be in the same
+            # namespace before the exact body is admitted to the pinned SDK.
+            if post_key(raw.get("id")) != post_key(message.id):
+                raise ValueError
+        return message, bytes(buf)
+    except TimeoutError:
+        raise ProtocolError(408) from None
+    except (ValueError, ClientDisconnect, RecursionError):
+        raise ProtocolError() from None
+
+
+class SDKManager(StreamableHTTPSessionManager):
+    async def close_session(self, session_id):
+        # The pinned SDK's normal DELETE/idle cleanup uses these same hooks.
+        transport = self._server_instances.get(session_id)
+        if transport is not None:
+            await transport.terminate()
+            await self._discard_session(session_id, transport)
+
+
+class ForkApp:
+    def __init__(self, web, directory, *, browser_http=None, auth_hooks=(), list_vehicles=None):
+        self.loader = ConfigLoader(directory)
+        self._store = None
+        self.auth_hooks = tuple(auth_hooks)
+        self.browser_http = browser_http or web
+        self.web = web
+        self.lifespan = Starlette(lifespan=self._lifespan)
+        self.server = MateServer(self, list_vehicles)
+        self.manager = SDKManager(self.server, max_sessions=_SESSION_LIMIT, session_idle_timeout=_SESSION_IDLE,
+                                  max_request_body_size=_BODY_LIMIT)
+        self.sessions = {}
+        self.budgets = {}
+        self.active = set()
+        self.shutdown_started = False
+        self.graceful = True
+        self._sdk_ready = asyncio.Event()
+        self._sdk_exit = asyncio.Event()
+        self._drained = asyncio.Event()
+        self._drained.set()
+
+    @property
+    def store(self):
+        if self._store is None:
+            self._store = Store(self.loader.path.parent)
+        return self._store
+
+    async def _sdk(self):
+        async with self.manager.run():
+            self._sdk_ready.set()
+            await self._sdk_exit.wait()
+        log.info("MCP SDK cleanup completed")
+
+    @asynccontextmanager
+    async def _lifespan(self, _):
+        async with self.web.router.lifespan_context(self.web) as state:
+            task = asyncio.create_task(self._sdk())
+            ready = asyncio.create_task(self._sdk_ready.wait())
+            try:
+                done, _ = await asyncio.wait({task, ready}, return_when=asyncio.FIRST_COMPLETED)
+                if task in done:
+                    await task
+                    raise RuntimeError("MCP SDK stopped during startup")
+                yield state
+            finally:
+                ready.cancel()
+                await self.drain()
+                for session in tuple(self.sessions.values()):
+                    session.release()
+                self.sessions.clear()
+                self._sdk_exit.set()
+                done, _ = await asyncio.wait({task}, timeout=SDK_STOP_SECONDS)
+                if task not in done:
+                    self.graceful = False
+                    task.cancel()
+                    raise RuntimeError("MCP SDK cleanup timed out")
+                await task
+
+    def begin_shutdown(self):
+        self.shutdown_started = True
+        for cancel in tuple(self.active):
+            cancel.cancel()
+
+    async def drain(self):
+        self.begin_shutdown()
+        with anyio.move_on_after(STREAM_DRAIN_SECONDS) as limit:
+            await self._drained.wait()
+        if limit.cancelled_caught:
+            self.graceful = False
+            log.error("MCP request cleanup timed out")
+
+    def _policy(self, headers, peer):
+        config = self.loader.read()
+        if (not config.enabled or config.route != "tailscale" or (config.probe and not demo.is_demo())):
+            raise ProtocolError(404)
+        if not origin_allowed(config, headers):
+            raise ProtocolError(403)
+        source = source_address(config, headers, peer)
+        if any(not hook(config, headers, source) for hook in self.auth_hooks):
+            raise ProtocolError(403)
+        return config
+
+    def authorize_context(self, scope):
+        if self.shutdown_started:
+            raise ToolError(Error.FORBIDDEN)
+        try:
+            config = self._policy(Headers(scope=scope), scope.get("client"))
+        except ProtocolError:
+            raise ToolError(Error.FORBIDDEN) from None
+        credential = scope["mate_mcp.credential"]
+        principal = authenticate_digest(self.store, credential.digest)
+        if principal is None:
+            raise ToolError(Error.FORBIDDEN)
+        return config, principal
+
+    def reserve_elicitation(self, scope):
+        config, _ = self.authorize_context(scope)
+        session, exchange = scope["mate_mcp.session"], scope["mate_mcp.exchange"]
+        exchange.elicitation_slot = session.budget.reserve(config.requests_per_minute, now=time.monotonic())
+
+    @staticmethod
+    def elicitation_metadata(request_id):
+        return ServerMessageMetadata(related_request_id=request_id)
+
+    @staticmethod
+    def release_elicitation(scope):
+        session, exchange = scope["mate_mcp.session"], scope["mate_mcp.exchange"]
+        session.budget.release(exchange.elicitation_slot)
+        exchange.elicitation_slot = exchange.elicitation_id = None
+
+    @staticmethod
+    def worker_finished(scope):
+        session, exchange = scope.get("mate_mcp.session"), scope.get("mate_mcp.exchange")
+        if session is not None and not exchange.http_open:
+            session.release_exchange(exchange)
+
+    async def _close(self, session):
+        self.sessions.pop(session.id, None)
+        session.release()
+        with anyio.move_on_after(1, shield=True) as limit:
+            await self.manager.close_session(session.id)
+        if limit.cancelled_caught:
+            self.graceful = False
+
+    async def _sweep(self, now):
+        for session in tuple(self.sessions.values()):
+            if not session.get_open and not session.exchanges and session.expiries <= now:
+                await self._close(session)
+        window = int(now // 60)
+        self.budgets = {key: budget for key, budget in self.budgets.items() if budget.window == window or budget.held
+                        or any(session.budget is budget for session in self.sessions.values())}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            await self.lifespan(scope, receive, send)
+            return
+        if (scope.get("path") != "/mcp" or scope.get("raw_path", b"/mcp") != b"/mcp"
+                or scope.get("root_path")):
+            await self.browser_http(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        scope = dict(scope)
+        started = complete = False
+
+        async def send_response(event):
+            nonlocal started, complete
+            if event["type"] == "http.response.start":
+                started = True
+            elif event["type"] == "http.response.body" and not event.get("more_body", False):
+                complete = True
+            await send(event)
+
+        try:
+            if self.shutdown_started:
+                raise ProtocolError(503)
+            headers = Headers(scope=scope)
+            config = self._policy(headers, scope.get("client"))
+            credential = request_credential(self.store, config, headers, scope.get("client"))
+            if credential is None:
+                raise ProtocolError(401)
+            scope["mate_mcp.credential"] = credential
+            with anyio.CancelScope() as cancel:
+                self.active.add(cancel)
+                self._drained.clear()
+                try:
+                    await self._request(scope, receive, send_response, headers, cancel)
+                finally:
+                    self.active.discard(cancel)
+                    if not self.active:
+                        self._drained.set()
+            if cancel.cancelled_caught and not complete:
+                with anyio.move_on_after(0.5, shield=True):
+                    if started:
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    else:
+                        await Response(status_code=503)(scope, receive, send)
+        except ProtocolError as error:
+            headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else None
+            await Response(status_code=error.status, headers=headers)(scope, receive, send)
+
+    async def _request(self, scope, receive, send, headers, cancel):
+        method = scope["method"]
+        if method not in {"POST", "GET", "DELETE"}:
+            raise ProtocolError(405)
+        credential = scope["mate_mcp.credential"]
+        session_id = _once(headers, "mcp-session-id")
+        version = _once(headers, "mcp-protocol-version")
+        body = None
+        wire = None
+        if method == "POST":
+            if (_once(headers, "content-type") or "").split(";", 1)[0].strip().lower() != "application/json":
+                raise ProtocolError(415)
+            body, wire = await _body(scope, receive)
+        now = time.monotonic()
+        await self._sweep(now)
+        # Body collection can yield. Policy and credentials are current at actual SDK admission.
+        if self.shutdown_started:
+            raise ProtocolError(503)
+        config = self._policy(headers, scope.get("client"))
+        if authenticate_digest(self.store, credential.digest) is None:
+            request_credential(self.store, config, headers, scope.get("client"))
+            raise ProtocolError(401)
+        initializing = isinstance(body, types.JSONRPCRequest) and body.method == "initialize"
+        session = None
+        opening_slot = None
+        exchange = None
+        budget = self.budgets.setdefault(credential.principal.id, Budget(now=now))
+        try:
+            if initializing:
+                if session_id is not None:
+                    raise ProtocolError()
+                opening_slot = budget.open_session(config.requests_per_minute, now=now)
+                exchange = Exchange(post_key(body.id), body.method)
+            else:
+                session = self.sessions.get(session_id)
+                if session is None or not hmac.compare_digest(session.digest, credential.digest):
+                    raise ProtocolError(404)
+                if (version or "2025-03-26") != session.version:
+                    raise ProtocolError()
+                exchange = self._admit(session, body, method, config.requests_per_minute, now)
+                session.expiries = now + _SESSION_IDLE
+        except ToolError as error:
+            if error.details["code"] != Error.RATE_LIMITED:
+                raise
+            if isinstance(body, types.JSONRPCRequest) and body.method == "tools/call":
+                denial = result(error.details, error=True).model_dump(mode="json", exclude_none=True)
+                response = JSONResponse({"jsonrpc": "2.0", "id": body.id, "result": denial})
+            else:
+                response = Response(status_code=429, headers={"Retry-After": str(error.details["retry_in"])})
+            await response(scope, receive, send)
+            return
+
+        scope["mate_mcp.session"] = session
+        scope["mate_mcp.exchange"] = exchange
+        sdk_id = None
+        status = None
+        handshake_accepted = False
+
+        async def receive_checked():
+            nonlocal wire
+            if wire is not None:
+                payload, wire = wire, None
+                return {"type": "http.request", "body": payload, "more_body": False}
+            return await receive()
+
+        async def send_checked(event):
+            nonlocal sdk_id, status, handshake_accepted
+            try:
+                self.authorize_context(scope)
+            except ToolError:
+                cancel.cancel()
+                await anyio.lowlevel.checkpoint()
+            if event["type"] == "http.response.start":
+                status = event["status"]
+                sdk_id = Headers(raw=event.get("headers", [])).get("mcp-session-id")
+                if session is not None and status == 202 and isinstance(body, types.JSONRPCNotification):
+                    if body.method == "notifications/initialized":
+                        session.initialized = True
+            elif event["type"] == "http.response.body" and status == 200 and exchange is not None:
+                for line in event.get("body", b"").splitlines():
+                    if not line.startswith(b"data: "):
+                        continue
+                    frame = json.loads(line[6:])
+                    if "method" not in frame and type(frame.get("id")) in (int, str):
+                        exchange.response_seen = str(frame["id"]) == exchange.key
+                        if initializing and exchange.response_seen and sdk_id:
+                            negotiated = frame.get("result", {}).get("protocolVersion")
+                            if negotiated in SUPPORTED_PROTOCOL_VERSIONS:
+                                self.sessions[sdk_id] = Session(sdk_id, credential.digest, negotiated, budget,
+                                                                opening_slot, expiries=time.monotonic() + _HANDSHAKE_IDLE)
+                                handshake_accepted = True
+                    elif frame.get("method") == "elicitation/create" and exchange.elicitation_slot is not None:
+                        if type(frame.get("id")) is int:
+                            exchange.elicitation_id = frame["id"]
+            await send(event)
+
+        async def watch_policy():
+            while True:
+                await anyio.sleep(0.25)
+                try:
+                    self.authorize_context(scope)
+                except ToolError:
+                    cancel.cancel()
+                    return
+
+        try:
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(watch_policy)
+                try:
+                    await self.manager.handle_request(scope, receive_checked, send_checked)
+                finally:
+                    tg.cancel_scope.cancel()
+        finally:
+            if initializing and not handshake_accepted:
+                budget.release(opening_slot)
+                if sdk_id:
+                    with anyio.move_on_after(1, shield=True):
+                        await self.manager.close_session(sdk_id)
+            if session is not None:
+                if method == "GET":
+                    session.get_open = False
+                    session.expiries = time.monotonic() + _SESSION_IDLE
+                if method == "DELETE" or (exchange is not None and status == 200 and not exchange.response_seen):
+                    # No final frame means SDK work may still be queued. Close the
+                    # session rather than re-admitting the same key against that work.
+                    await self._close(session)
+                if exchange is not None:
+                    exchange.http_open = False
+                    if not exchange.running or exchange.worker_finished:
+                        session.release_exchange(exchange)
+
+    @staticmethod
+    def _admit(session, body, method, limit, now):
+        if isinstance(body, types.JSONRPCNotification) and body.method == "notifications/initialized":
+            if session.initialized or session.initialized_slot is None:
+                raise ProtocolError()
+            session.budget.use(session.initialized_slot, limit, now=now)
+            session.initialized_slot = None
+            return None
+        if not session.initialized and method != "DELETE":
+            raise ProtocolError()
+        if isinstance(body, (types.JSONRPCResponse, types.JSONRPCError)):
+            parent = next((e for e in session.exchanges.values()
+                           if e.http_open and e.elicitation_id is not None and type(body.id) is int
+                           and e.elicitation_id == body.id and e.elicitation_slot is not None), None)
+            if parent is None:
+                raise ProtocolError()
+            session.budget.use(parent.elicitation_slot, limit, now=now)
+            parent.elicitation_id = parent.elicitation_slot = None
+            return None
+        if isinstance(body, types.JSONRPCRequest):
+            key = post_key(body.id)
+            if key in session.exchanges:
+                raise ProtocolError(409)
+            session.budget.charge(limit, now=now)
+            exchange = Exchange(key, body.method)
+            session.exchanges[key] = exchange
+            return exchange
+        if method == "GET" and session.get_open:
+            raise ProtocolError(409)
+        session.budget.charge(limit, now=now)
+        if method == "GET":
+            session.get_open = True
+        return None
