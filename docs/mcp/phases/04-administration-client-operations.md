@@ -21,7 +21,8 @@ PR 12 closes the inventory and puts every remaining Mate operation within the ag
 - [ ] Verify the switches. With control off, `control` and `admin` tools return `forbidden` and reads and edits still work. Saved schedules and Ready rules keep running after a switch change or token revocation.
 - [ ] Add `mcp/scripts/update-upstream.sh` as described in the [main spec](../DEVELOPMENT-SPEC.md#monthly-update). Rehearse it once against a real upstream release on a scratch branch.
 - [ ] Restore a backup into a disposable environment with live providers blocked, so it cannot start a second Leapmotor session. Test reverting to the previous image, and restoring a matching backup when a schema migration ran.
-- [ ] Run the three journeys with the first client on each advertised architecture: list vehicles and read status, query a month of history, and run a simulated command that needs confirmation. Include a missing and a revoked token, and a request that tries to reach port `4000` directly.
+- [ ] Run the three journeys with Grok Bot on each advertised architecture: list vehicles and read status, query a month of history, and run a simulated command that needs confirmation through Grok Bot's elicitation prompt. Include a missing and a revoked token, a request from outside the tailnet, and a request that tries to reach port `4000` directly.
+- [ ] Document the Grok Bot setup in `mcp/README.md`: the Tailscale steps, the tailnet access rule, the connector fields, and how to rotate the bearer token.
 
 ## Exit gate
 

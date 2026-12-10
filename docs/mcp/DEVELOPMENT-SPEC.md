@@ -4,7 +4,9 @@
 
 Give the owner's AI agents authenticated access to everything LeapMotor Mate can show and do, so the owner never needs to open or log in to Mate. Agents read structured data and call typed operations. Mate continues to own its database, vehicle sessions, integration credentials, validation, and communication with the car. When an operation needs confirmation, the agent asks the owner in its own conversation. Mate never asks for an approval in its own UI. The deployment target is the existing standalone Docker installation on Unraid.
 
-The first release supports one agent client, chosen in PR 01. Grok Bot, Hermes Agent, and Clawdbot/OpenClaw are the candidates. The other clients follow after release, using the same server.
+The first release supports one agent client: Grok Bot. Hermes Agent and Clawdbot/OpenClaw follow after release, using the same server.
+
+Grok Bot connects to a custom MCP server as a "Remote HTTPS" connector: Streamable HTTP by default, with a static bearer token in a custom header. It calls the server from xAI's cloud, from published static egress IPs, not from the owner's machine. It reads `structuredContent`, `outputSchema`, and tool annotations, and supports elicitation (`elicitation/create`, including confirm mode). It does not expose MCP prompts and does not support sampling, so the server relies on neither. Its documentation names no protocol revision, tool-count limit, tool-name format, timeout, or result size limit. PR 01 measures these. [Grok Bot MCP](https://docs.grok.com/grok-bot/mcp) · [Grok Bot private networks](https://docs.grok.com/grok-bot/private-networks) · [Grok Bot security](https://docs.grok.com/grok-bot/security)
 
 This specification uses upstream v5.10.5 at commit `291aab10e9b920a8d40c66800ea8f42a02366b71` as the planning baseline. PR 01 records the implementation base and any differences from that baseline. [Upstream repository](https://github.com/ProtossBlaster/leapmotor-mate) · [Mate user manual](../USER-MANUAL-EN.md) · [Vehicle capabilities](../CAPABILITY-PROFILE.md)
 
@@ -27,7 +29,7 @@ An HTTP sidecar would need web cookies or a new privileged internal API, and a s
 
 ```mermaid
 flowchart LR
-    Agent[Agent runtime] -->|Private HTTPS and bearer token| Proxy[Private reverse proxy]
+    Agent[Grok Bot in xAI cloud] -->|Tailnet HTTPS and bearer token| Proxy[Tailscale Serve, /mcp only]
     Proxy --> ASGI[Mate web process]
     ASGI --> MCP[MCP transport and tool policy]
     ASGI --> Web[Mate web routes]
@@ -77,7 +79,17 @@ Use shared Mate operations with an explicit vehicle or instance target. Browser 
 
 ### Network and tokens
 
-Start with MCP disabled. Enable it only on a private HTTPS hostname reached by LAN, VPN, or an isolated container network. The reverse proxy restricts `/mcp` to that network and strips incoming forwarded headers. Validate Host and any supplied Origin against exact allowlists. Keep port `4000` off any network an agent can reach directly. Keep Mate's standalone web password set so direct browser routes stay protected. The owner does not need to use it. [Current Compose networking](../../docker-compose.yml) · [Mate web security](../../web/security.py)
+Start with MCP disabled. Validate Host and any supplied Origin against exact allowlists. Keep port `4000` off any network an agent can reach directly. Keep Mate's standalone web password set so direct browser routes stay protected. The owner does not need to use it. [Current Compose networking](../../docker-compose.yml) · [Mate web security](../../web/security.py)
+
+Because Grok Bot calls from xAI's cloud, a LAN-only address is out of reach. Use Grok Bot's **Connect Tailscale** route:
+
+1. The Unraid host joins the owner's tailnet.
+2. `tailscale serve` publishes only the `/mcp` path over HTTPS on the host's full MagicDNS name (for example `https://unraid.tail1234.ts.net/mcp`) and forwards it to Mate on `127.0.0.1:4000`. The rest of Mate stays off the tailnet. Tailscale issues a publicly trusted certificate, so Grok Bot does not need a private certificate authority.
+3. In Grok Bot's Integrations, the owner connects Tailscale, allows their Grok Bot device to join, and turns on "Bot computers can reach".
+4. A tailnet access rule lets the Grok Bot device reach only the Unraid host on port 443.
+5. The connector uses the full MagicDNS name. Grok Bot cannot reach the tailnet by short name or Tailscale IP.
+
+Grok Bot asks the owner to approve adding a server on a private network. The tailnet needs a Tailscale plan that supports custom node attributes. PR 01 checks that the owner's plan qualifies. If it does not, the fallback is a public HTTPS hostname that accepts `/mcp` only from Grok Bot's published egress IPs, with the bearer token. That fallback exposes the endpoint to the internet, so the owner decides on it explicitly.
 
 Authenticate every MCP request, including tool discovery, with a bearer token. Give each agent deployment its own token. Store only token digests. Provision tokens with a command run in the container (`docker exec … python -m mate_mcp.tokens create --agent <name> --scopes …`), which prints the secret once. The same command lists, rotates, and revokes tokens. Tokens never appear in tool inputs, outputs, errors, or logs. Pass no agent token to Mate's cloud or any other service.
 
@@ -96,13 +108,17 @@ Authenticate every MCP request, including tool discovery, with a bearer token. G
 
 ### Confirmation through the agent
 
-Some operations need the owner's explicit yes before they run. The agent asks for it in its own conversation:
+Some operations need the owner's explicit yes before they run. The yes is given to the agent, never in Mate.
+
+When the client supports elicitation, as Grok Bot does, use it. During the tool call, MCP sends an `elicitation/create` confirm request with the one-line summary, the exact normalized values, and the target. The client shows the owner its own confirmation prompt. MCP runs the operation only on an accept, and returns `cancelled` on a decline or a dismiss. The prompt comes from the client's interface, not from the model, so the model cannot answer it on the owner's behalf.
+
+For a client without elicitation, use a two-call token instead:
 
 1. The agent calls the tool without a `confirmation_token`. MCP validates and normalizes the request, sends nothing, and returns `confirmation_required` with a one-line summary, the exact normalized values, the target, and a token that expires in five minutes.
 2. The agent shows the summary to the owner and waits for a yes.
 3. The agent calls the same tool again with the token. MCP checks that the token matches the same agent, target, and normalized values, then runs the operation. A changed value needs a new token. Each token works once.
 
-This makes the agent stop and show the exact action before running it. Mate cannot verify that a person said yes, so the owner trusts the agent with any token that has `control` or `admin`.
+The token flow makes the agent stop and show the exact action before running it, but Mate cannot verify that a person said yes. Under the token flow, the owner trusts the agent with any bearer token that has `control` or `admin`. A bearer token can be limited to elicitation only, so a client that loses elicitation support cannot fall back to the token flow.
 
 The confirmation rule for each operation lives in the MCP config file, so the owner can change it without code changes. Defaults:
 
@@ -187,7 +203,7 @@ Target `mcp` and use `feature/<pr-number>-<short-name>`. Land PR 01 before the o
 
 | PR and branch | Depends on | Work and acceptance |
 | --- | --- | --- |
-| **01** `feature/01-mcp-foundation` | Baseline | Inventory checklist, typed boundaries, and fixtures. Pin the SDK on Python 3.12. Disabled-by-default entry point, private access policy, token command, audit log, and `mate_list_vehicles`. Strict VIN resolver, proven with a cloud schedule read against a fake cloud while the browser is on another car. Keep the standard launch path working. Choose the first client and run discovery and a demo read from it. |
+| **01** `feature/01-mcp-foundation` | Baseline | Inventory checklist, typed boundaries, and fixtures. Pin the SDK on Python 3.12. Disabled-by-default entry point, private access policy, token command, audit log, and `mate_list_vehicles`. Strict VIN resolver, proven with a cloud schedule read against a fake cloud while the browser is on another car. Keep the standard launch path working. Connect Grok Bot over the Tailscale route and run discovery and a demo read. |
 
 ### Phase 1. Read-only parity
 
@@ -206,7 +222,7 @@ Target `mcp` and use `feature/<pr-number>-<short-name>`. Land PR 01 before the o
 
 | PR and branch | Depends on | Work and acceptance |
 | --- | --- | --- |
-| **06** `feature/06-confirmation` | 01 | Confirmation tokens and the per-operation confirmation config. Test expiry, single use, a changed value, another agent's token, and a revoked agent token. |
+| **06** `feature/06-confirmation` | 01 | Elicitation confirmation, the token fallback, and the per-operation confirmation config. Test accept, decline, and dismiss in Grok Bot, and for tokens: expiry, single use, a changed value, another agent's token, and a revoked agent token. |
 | **07** `feature/07-history-maintenance-writes` | 03, 04, 06 | Trip, charge, fuel, and maintenance writes. Test explicit clears, wrong-car IDs, CSV preview and import, and merges and deletes behind confirmation. |
 | **08** `feature/08-pricing-configuration` | 03, 05, 06 | Charge prices, charging places, wallbox settings and profiles, and all Settings writes, with secrets write-only. Test that confirmed and manual costs stay unchanged and that secrets never come back. |
 
@@ -236,13 +252,13 @@ Every PR names the inventory entries it closes, the Mate functions it relies on,
 - Run upstream CI as defined in `.github/workflows/ci.yml`. Run `python -m pytest -q mcp/tests` for MCP. The default pytest collection points at `tests/`, so the explicit MCP invocation is required. [Upstream CI](../../.github/workflows/ci.yml) · [Pytest configuration](../../pytest.ini)
 - Use seeded demo data, a temporary database, and a second vehicle fixture. Block outbound access to Leapmotor, Home Assistant, MQTT, and geocoder endpoints in tests. Fake the cloud and integration clients at their boundaries while running real Mate validation and persistence. Cover accepted, confirmed, refused, and timed-out vehicle outcomes. A test against the real car needs the owner's explicit agreement for that car and action. [Vehicle scoping regression](../../tests/test_vehicle_scoping.py) · [Vehicle command attribution](../../tests/test_a_command_goes_to_the_car_you_picked.py) · [Readback regression](../../tests/test_a_command_is_settled_by_the_cars_state.py) · [Prepare car one-shots](../../tests/test_prepare_car_oneshots.py)
 - Check the fork image and the untouched upstream startup with disposable volumes: MCP on and off, setup incomplete, demo mode, `/healthz`, private TLS, missing and revoked tokens, Host and Origin checks, a record edit, and a simulated command.
-- Run three journeys with the first client: list vehicles and read status, query a month of history, and run a simulated command that needs confirmation. Record the client version, where it runs, the SDK and protocol revision, and the date.
+- Run three journeys with Grok Bot: list vehicles and read status, query a month of history, and run a simulated command that needs confirmation through its elicitation prompt. Record the Grok Bot version and date, the SDK and protocol revision, and the route.
 
-PR 01 records the MCP protocol revision the pinned SDK advertises and the transport behavior the first client actually uses. The spec does not assume a revision in advance.
+PR 01 records the MCP protocol revision the pinned SDK advertises and the transport behavior Grok Bot actually uses. The spec does not assume a revision in advance. Grok Bot's developer mode shows MCP logs, which helps when a call fails.
 
 ### Unraid deployment
 
-Ship an example configuration for the existing `/data` mount, the MCP state under `/data/mcp/`, and a proxy on a private Docker network or LAN/VPN address. Keep tokens out of the image and repository. Add two switches: MCP on or off, and control on or off. With control off, `control` and `admin` tools return `forbidden` and reads and edits keep working. Saved vehicle schedules and Ready rules keep running when either switch is off or an agent token is revoked. Agents can list and remove them through MCP.
+Ship an example configuration for the existing `/data` mount, the MCP state under `/data/mcp/`, and the Tailscale Serve configuration that publishes only `/mcp`. Keep tokens out of the image and repository. Add two switches: MCP on or off, and control on or off. With control off, `control` and `admin` tools return `forbidden` and reads and edits keep working. Saved vehicle schedules and Ready rules keep running when either switch is off or an agent token is revoked. Agents can list and remove them through MCP.
 
 Before deploying a new image, take a backup of `/data` and record the running image digest. Pin the fork image by digest in Unraid and turn off automatic updates for the container. Start with a read-only token, confirm the private route and vehicle targeting, then issue tokens with `edit` and `control`. To roll back, start the previous digest. If an upstream schema migration ran, restore the matching backup first.
 

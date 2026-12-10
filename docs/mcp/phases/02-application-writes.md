@@ -10,9 +10,10 @@ Land the confirmation flow in PR 06 first. PRs 07 and 08 can proceed in parallel
 
 ## PR 06. Confirmation through the agent
 
-- [ ] Implement the flow in the [main spec](../DEVELOPMENT-SPEC.md#confirmation-through-the-agent). A call without a token to an operation that needs confirmation validates and normalizes the request, sends nothing, and returns `confirmation_required` with a one-line summary, the normalized values, the target, and a token. The token is bound to the agent, tool, target, and a hash of the normalized values, expires after five minutes, and works once.
+- [ ] Implement both flows in the [main spec](../DEVELOPMENT-SPEC.md#confirmation-through-the-agent). Use elicitation when the client declares the capability: send a confirm request with the summary, normalized values, and target during the tool call, run the operation only on accept, and return `cancelled` on decline or dismiss. Treat a lost connection while waiting as a decline. Add a per-bearer-token setting that allows elicitation only.
+- [ ] For clients without elicitation, a call without a token to an operation that needs confirmation validates and normalizes the request, sends nothing, and returns `confirmation_required` with a one-line summary, the normalized values, the target, and a token. The token is bound to the agent, tool, target, and a hash of the normalized values, expires after five minutes, and works once.
 - [ ] Load the per-operation confirmation rules from the MCP config file, with the defaults from the main spec. A config change takes effect without a code change. Record each confirmation request and use in the audit log.
-- [ ] Test an expired token, a reused token, a token with a changed value, a token from another agent, a token after the agent's bearer token is revoked, and an operation whose rule changes from required to not required.
+- [ ] Test elicitation accept, decline, dismiss, and a dropped connection with a fake client, then once with Grok Bot. Test a bearer token limited to elicitation calling from a client without it. Test an expired token, a reused token, a token with a changed value, a token from another agent, a token after the agent's bearer token is revoked, and an operation whose rule changes from required to not required.
 
 ## PR 07. History and maintenance writes
 
