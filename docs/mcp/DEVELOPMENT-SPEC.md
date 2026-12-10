@@ -24,7 +24,7 @@ This specification uses upstream v5.10.5 at commit `291aab10e9b920a8d40c66800ea8
 
 Use the existing Mate web process for MCP. Provide a Docker-specific ASGI entry point under `mcp/` that dispatches the exact `/mcp` transport path to an authenticated MCP application. Send all other paths through the existing FastAPI app and middleware. Run the SDK and web lifecycles in the same process, with one web worker. Keep the standard Mate image and launcher entry available. With MCP disabled or unconfigured, Mate continues to start and the MCP route stays closed.
 
-Package the implementation as `mate_mcp` under `mcp/src/`. Leave `mcp/__init__.py` absent so `import mcp` resolves to the installed SDK. Without the SDK installed, `import mcp` resolves to the directory as a namespace package instead of failing, so PR 01 adds an import check. Keep the transport, tool definitions, policy, confirmation, audit, inventory, tests, and Unraid assets in `mcp/`. Where a browser handler owns validation or a side effect, extract a shared Mate operation and leave rendering in the handler. Keep MCP state in its own directory, `MATE_MCP_DIR`, which defaults to `/data/mcp/`. It holds `config.toml` (see [MCP configuration](#mcp-configuration)) and `mcp.db`, a SQLite database for tokens, pending confirmations, and the audit log. Tests and demo mode set `MATE_MCP_DIR` to a temporary directory. The Mate database keeps its existing schema. Put the SDK pin and any other MCP-only dependency in `mcp/requirements.txt`, never in `web/requirements.txt`, because the desktop-shell compatibility job in upstream CI checks every import `web/` declares.
+Package the implementation as `mate_mcp` under `mcp/src/`. Leave `mcp/__init__.py` absent so `import mcp` resolves to the installed SDK. Without the SDK installed, `import mcp` resolves to the directory as a namespace package instead of failing, so PR 01 adds an import check. Keep the transport, tool definitions, policy, confirmation, audit, inventory, tests, and Unraid assets in `mcp/`. Where a browser handler owns validation or a side effect, extract a shared Mate operation and leave rendering in the handler. Keep MCP state in its own directory, `MATE_MCP_DIR`, which defaults to `/data/mcp/`. It holds `config.toml` (see [MCP configuration](#mcp-configuration)) and `mcp.db`, a SQLite database for tokens, pending confirmations, and the audit log. Tests set `MATE_MCP_DIR` to a temporary directory. Demo mode uses the same default as normal mode, so a demo container keeps its `config.toml` and tokens. The Mate database keeps its existing schema. Put the SDK pin and any other MCP-only dependency in `mcp/requirements.txt`, never in `web/requirements.txt`, because the desktop-shell compatibility job in upstream CI checks every import `web/` declares.
 
 An HTTP sidecar would need web cookies or a new privileged internal API, and a second process would own its own command state. The in-process entry shares command policy, cooldown, and sessions with Mate. The isolated ASGI dispatch also avoids the login and setup redirects that the existing `setup_check` middleware applies to browser paths. Mate currently starts `web/main.py` as a script, which then calls `uvicorn.run("main:app")` and imports the module a second time. Initialize the SDK once in the serving app's lifespan. [Web middleware and routes](../../web/main.py) · [Web launcher](../../run.sh) · [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
 
@@ -82,21 +82,25 @@ The catalog is fixed at 35 tools so parallel PRs cannot pick different granulari
 | `mate_update_fuel` | `edit` | `add`, `edit`, `delete`, `confirm_detected`, `dismiss_detected`, `auto_note` | 07 |
 | `mate_update_maintenance` | `edit` | `log`, `unlog`, `add_event`, `delete_event`, `add_visit`, `set_tyre_prior_km`, `set_baseline` | 07 |
 | `mate_update_prices` | `edit` | `set_flat`, `set_mode`, `set_tou_bands`, `set_dynamic_sensor`, `set_custom_kwh_sensor`, `save_charging_place`, `set_home_default`, `set_auto_home` | 08 |
-| `mate_update_wallbox` | `edit`, `admin` for `set_connection` and `load_profile` | `set_connection`, `set_entities`, `set_keywords`, `save_profile`, `load_profile`, `delete_profile`, `test_connection` | 08 |
-| `mate_update_settings` | `edit`, `admin` for `integration_destination` | one value per Settings card, plus `integration_destination` for `ha_url`, `mqtt_broker` and its port, and `ntfy_server`; secret fields are write-only | 08 |
+| `mate_update_wallbox` | `edit`, `admin` for `set_connection` and `load_profile` | `set_connection` (Home Assistant URL and token), `set_entities`, `set_keywords`, `save_profile`, `load_profile`, `delete_profile`, `test_connection` | 08 |
+| `mate_update_settings` | `edit`, `admin` for `integration_destination` | `language`, `currency`, `units`, `timezone`, `trip_defaults`, `outside_temp`, `elevation`, `cloud_import`, `charge_detect`, `capacity`, `retention`, `advanced`, `map_display`, `abrp`, `ntfy`, `ntfy_test`, `mqtt`, `mqtt_test`, `geocoder`, `charger_locator`, `charger_locator_test`, `integration_destination` (`mqtt_broker` and its port, `ntfy_server`); secret fields are write-only | 08 |
 | `mate_refresh_vehicle` | `read` | `refresh`, `boost` | 09 |
-| `mate_get_command_status` | `read` | none | 09 |
-| `mate_send_command` | `control` | every supported command, see [Vehicle behavior](#vehicle-behavior) | 10 |
+| `mate_get_command_status` | `read` | none; input `vehicle_id` and optional `command_id` | 09 |
+| `mate_send_command` | `control` | `lock`, `unlock`, `open_trunk`, `close_trunk`, `find_car`, `ac_on`, `ac_off`, `quick_cool`, `quick_heat`, `quick_vent`, `windshield_defrost`, `battery_preheat`, `open_sunshade`, `close_sunshade`, `unlock_charger`, `steering_heat_on`, `steering_heat_off`, `mirror_heat_on`, `mirror_heat_off` | 10 |
 | `mate_set_climate` | `control` | `temperature`, `fan`, `recirculation` | 10 |
-| `mate_set_comfort` | `control` | `seat`, `windows` | 10 |
-| `mate_update_schedules` | `control` | `charge_limit`, `charge_schedule`, `climate_schedule`, `prepare_car_schedule_add`, `prepare_car_schedule_delete`, `ready_automation` | 11 |
+| `mate_set_comfort` | `control` | `seat`, `windows_open`, `windows_close` | 10 |
+| `mate_update_schedules` | `control` | `charge_limit`, `charge_schedule`, `climate_schedule`, `prepare_car_schedule_add`, `prepare_car_schedule_delete`, `ready_automation`, `ready_automation_windows` | 11 |
 | `mate_prepare_car` | `control` | `now`, `off` | 11 |
 | `mate_send_destination` | `control` | none | 11 |
 | `mate_set_wallbox_current` | `control` | none | 11 |
 | `mate_export` | `read` | `trips_csv`, `charges_csv`, `trip_gpx` | 12 |
-| `mate_admin` | `admin` | `account_link`, `logout`, `set_pin`, `set_web_password`, `backup`, `list_backups`, `restore`, `factory_reset`, `demo_mode`, `cloud_history_import`, `missed_charges`, `diagnostics`, `operation_status`, `research_consent`, `research_logbook`, `research_bundle` | 12 |
+| `mate_admin` | `admin` | `account_link`, `logout`, `set_pin`, `set_web_password`, `backup`, `list_backups`, `restore`, `factory_reset`, `demo_mode`, `cloud_history_import`, `missed_charges`, `charger_locator_backfill`, `diagnostics`, `operation_status`, `research_consent`, `research_logbook`, `research_bundle` | 12 |
 
-Operation IDs are `<tool without the mate_ prefix>.<action>`, for example `send_command.unlock` or `update_charges.delete`. The inventory, the confirmation rules in `config.toml`, and the audit log all use these IDs. Fields that need `location` or `record_text` are removed from any result whose token lacks those scopes, whatever the tool's own scope.
+Operation IDs are `<tool without the mate_ prefix>.<action>`, for example `send_command.unlock` or `update_charges.delete`. A tool with no action has one operation ID, its name without the prefix. MCP picks the operation ID from the request: `windows_open` and `windows_close` are separate actions, and a Ready rule with `windows_pct` above zero is `ready_automation_windows`. Each effect has exactly one operation ID, so a `[confirm]` override is never conditional.
+
+`mate_send_command` takes the entries of `_COMMANDS` except the window, recirculation, and seat entries, which go only through `mate_set_comfort` and `mate_set_climate`. Its enum lists every command supported at the baseline. A command the target car does not support returns `unsupported_capability`. The catalog test in PR 01 fails if a new `_COMMANDS` entry is in neither tool and not marked unavailable in the inventory.
+
+`mate_get_command_status` returns Mate's command log for the vehicle, newest first, 20 entries, or one entry when `command_id` is given. Each entry carries the action, time, current outcome after readback, and the cloud's code for a refusal. Every command outcome carries `command_id`, the command log row ID. The inventory, the confirmation rules in `config.toml`, and the audit log all use these IDs. Fields that need `location` or `record_text` are removed from any result whose token lacks those scopes, whatever the tool's own scope.
 
 ### Errors and outcomes
 
@@ -105,7 +109,7 @@ A tool **error** means nothing was attempted. It returns `isError: true` with on
 | Code | Meaning |
 | --- | --- |
 | `invalid_argument` | The input failed validation, or a result would exceed the size bound. |
-| `forbidden` | The token lacks the scope, the token is revoked, or a switch in `config.toml` is off. |
+| `forbidden` | The token lacks the scope, or a switch in `config.toml` is off. A missing, unknown, expired, or revoked token never reaches a tool: MCP answers HTTP 401. |
 | `not_found` | The ID does not exist or belongs to another vehicle. |
 | `not_ready` | Mate setup is incomplete, or the vehicle has no data yet. |
 | `unsupported_capability` | The vehicle or build does not support the operation. |
@@ -120,14 +124,14 @@ A successful call returns one **outcome**:
 | --- | --- | --- |
 | `done` | A read or a Mate record or settings change finished. | Local write committed |
 | `confirmed` | The car reported that it carried out the command. | Receipt outcome `confirmed` |
-| `accepted_unconfirmed` | The cloud accepted the command and the car has not confirmed it. | Receipt outcome `accepted` or `accepted_untracked` |
+| `accepted_unconfirmed` | The cloud accepted the command and the car has not confirmed it. | Receipt outcome `accepted`, `accepted_untracked`, or `unconfirmed` (the bridge's readback timed out, `api_v2_bridge.py`) |
 | `refused` | The cloud refused the command. The result carries the cloud's code. | Receipt outcome `rejected` |
 | `not_sent` | Mate stopped the command before dispatch. The result carries a reason: `cooldown` (with `retry_in`), `driving`, `no_pin`, or `contract` (Mate's "Command not sent" refusal). | `run_command` guards, `_execute_inner` early returns |
-| `unknown` | Mate cannot tell whether the command left. No receipt came back, or dispatch raised after the call started. | `_execute_inner` "no receipt" and exception paths |
+| `unknown` | Mate cannot tell whether the command left. No receipt came back, the receipt itself says `unknown`, or dispatch raised after the call started. | Receipt outcome `unknown` (`b10_commands.py`), `_execute_inner` "no receipt" and exception paths |
 | `confirmation_required` | The operation needs the owner's yes and the client has no elicitation. The result carries the token. | MCP |
 | `cancelled` | The owner declined or dismissed the elicitation prompt. Nothing was sent. | MCP |
 
-Prepare car Off returns a list of steps, each with its own command outcome. Receipt outcomes come from `LeapmotorSession._execute_inner` in [command_client.py](../../web/command_client.py).
+Prepare car Off returns a list of steps, each with its own command outcome. Receipt outcomes come from `LeapmotorSession._execute_inner` in [command_client.py](../../web/command_client.py), the provider bridge in [api_v2_bridge.py](../../poller/mate_api_runtime/api_v2_bridge.py), and the vendored [B10 commands](../../poller/vendor/leapmotor_cloud/b10_commands.py). A receipt outcome not in this table maps to `unknown`, and PR 01's mapping test lists every value these files can return.
 
 ### MCP configuration
 
@@ -138,11 +142,11 @@ enabled = false            # off: /mcp returns 404 and Mate starts normally
 control_enabled = false    # off: control and admin tools return forbidden
 route = "tailscale"        # "tailscale" or "cloudflare"
 allowed_hosts = ["unraid.tail1234.ts.net"]
+trusted_proxies = ["127.0.0.1", "172.17.0.1"]   # peers whose forwarded-address header is believed
+probe = false              # true: replace the catalog with the PR 01b probe tools
 
 [limits]
 requests_per_minute = 60
-auth_failures_before_block = 10
-block_minutes = 15
 
 [cloudflare]               # read only when route = "cloudflare"
 team_domain = "example.cloudflareaccess.com"
@@ -153,6 +157,8 @@ audience = ""
 ```
 
 The defaults for `[confirm]` live in `catalog.py` next to each operation, and `config.toml` only overrides them.
+
+With `probe = true`, discovery lists 35 dummy tools with full input and output schemas instead of the catalog. Four of the 35 do something: `probe_size` returns a result of the requested size, `probe_export` returns an embedded CSV, `probe_secret` takes a secret argument and returns only its length, and `probe_confirm` sends an elicitation request. The rest return a fixed text. PR 01b uses this mode.
 
 ### Shared operation boundaries
 
@@ -193,13 +199,13 @@ Use this only if the Tailscale route cannot work and the owner chooses it. It pu
 4. **Rate limits.** A Cloudflare rate-limiting rule on the hostname, plus MCP's own limits from `[limits]` in `config.toml`, which apply on both routes.
 5. **Tokens.** The bearer token for this route has an expiry and is rotated at least every 90 days. Give it the elicitation-only setting, so a confirmation always needs the owner's tap in Grok Bot. Consider leaving `admin` off this token.
 6. **Mate checks.** Host and Origin allowlists contain only the tunnel hostname. MCP refuses requests that arrive without the Access header when the fallback route is configured.
-7. **Logging.** Audit every failed authentication with the source IP and time, and keep Cloudflare's Access logs.
+7. **Logging.** Audit every failed authentication with the source address and time, and keep Cloudflare's Access logs.
 
 The Tailscale route and the Cloudflare route are never enabled at the same time.
 
 Authenticate every MCP request, including tool discovery, with a bearer token. Give each agent deployment its own token. Store only token digests. Provision tokens with a command run in the container (`docker exec … python -m mate_mcp.tokens create --agent <name> --scopes …`), which prints the secret once. The same command lists, rotates, and revokes tokens. Tokens never appear in tool inputs, outputs, errors, or logs. Pass no agent token to Mate's cloud or any other service.
 
-MCP applies `[limits]` on both routes. Each token gets `requests_per_minute`. After `auth_failures_before_block` failed authentications from one source address, MCP refuses that address for `block_minutes`. Over the limit, a tool call returns `rate_limited` with `retry_in`. A failed authentication returns HTTP 401 and writes an audit row with the source address and time.
+MCP applies `[limits]` on both routes: each token gets `requests_per_minute`, and over the limit a tool call returns `rate_limited` with `retry_in`. Tokens are 32 random bytes, so MCP does not block by address. Behind `tailscale serve` or `cloudflared`, every request reaches Mate from the proxy, and a block by address would lock out Grok Bot too. A missing, unknown, expired, or revoked token gets HTTP 401 and an audit row with the time and the source address. The source address comes from `CF-Connecting-IP` or `X-Forwarded-For` when the connection comes from an address in `trusted_proxies`, and from the connection otherwise. PR 01b records which header `tailscale serve` sets. On the Cloudflare route, Cloudflare's own rate limits handle repeated failures.
 
 ### Scopes
 
@@ -234,12 +240,12 @@ Each operation's default rule lives in `catalog.py`, and the `[confirm]` table i
 
 | Confirmation | Operation IDs |
 | --- | --- |
-| Required | `send_command.unlock`, `send_command.open_trunk`, `send_command.unlock_charger`, `set_comfort.windows` when opening, `update_schedules.ready_automation` when it opens windows, `update_settings.integration_destination`, `update_wallbox.set_connection`, `update_wallbox.load_profile`, `update_trips.merge`, `update_trips.delete`, `update_charges.merge`, `update_charges.delete`, `update_charges.import_csv`, `update_fuel.delete`, `update_maintenance.delete_event`, `update_wallbox.delete_profile`, and every `mate_admin` action except `backup`, `list_backups`, `diagnostics`, `operation_status`, and `research_logbook` |
+| Required | `send_command.unlock`, `send_command.open_trunk`, `send_command.unlock_charger`, `set_comfort.windows_open`, `update_schedules.ready_automation_windows`, `update_settings.integration_destination`, `update_wallbox.set_connection`, `update_wallbox.load_profile`, `update_trips.merge`, `update_trips.delete`, `update_charges.merge`, `update_charges.delete`, `update_charges.import_csv`, `update_fuel.delete`, `update_maintenance.delete_event`, `update_wallbox.delete_profile`, and every `mate_admin` action except `backup`, `list_backups`, `diagnostics`, `operation_status`, and `research_logbook` |
 | Not required | Every other operation, including climate, seats, steering wheel and mirror heat, lock, closing windows and trunk, sunshade, find car, battery preheat, charge limit, schedules, Prepare car, destinations, wallbox current, record and settings edits |
 
-Confirmation follows the effect, not the tool. A rule, schedule, or Prepare car entry that will later carry out an operation that needs confirmation needs the same confirmation when it is saved, because nothing asks when it fires. At the baseline this applies to Ready automation with `windows_pct` above zero (`poller/ready_automation.py` opens the windows when Ready turns on).
+Confirmation follows the effect, not the tool. A rule, schedule, or Prepare car entry that will later carry out an operation that needs confirmation needs the same confirmation when it is saved, because nothing asks when it fires. At the baseline this is `update_schedules.ready_automation_windows`, a Ready rule with `windows_pct` above zero, which `poller/ready_automation.py` uses to open the windows when Ready turns on.
 
-Changing where Mate sends data needs `admin` and confirmation. Mate keeps the saved credential when only the address changes and tests the connection at once, so a new Home Assistant URL or MQTT broker would receive the saved token, or the car's data, immediately. This covers `ha_url`, `mqtt_broker` and its port, `ntfy_server`, and loading a wallbox profile, which can replace the URL and token together. The preview names the new host and says which saved credential will be sent to it.
+Changing where Mate sends data needs `admin` and confirmation. Mate keeps the saved credential when only the address changes and tests the connection at once, so a new Home Assistant URL or MQTT broker would receive the saved token, or the car's data, immediately. This covers `update_wallbox.set_connection` (Home Assistant URL and token), `update_wallbox.load_profile`, which can replace the URL and token together, and `update_settings.integration_destination` (`mqtt_broker` and its port, `ntfy_server`). The preview names the new host and says which saved credential will be sent to it.
 
 ### Secrets through the agent
 
@@ -320,9 +326,18 @@ Honor upstream BEV/REEV, model, account, beta, demo, and provider gates. [Vehicl
 
 Target `mcp` and use `feature/<pr-number>-<short-name>`. Land PR 01 before the others. After that, PRs whose dependencies have landed can proceed in parallel.
 
-**Roles.** One **coordinator** agent dispatches the PR agents, merges PRs into `mcp` in dependency order, and is the only one that changes the shared MCP files: `catalog.py`, the config schema, `mcp/tests/conftest.py` and `mcp/tests/fakes/`, `.github/workflows/`, and the Docker entry. A **PR agent** changes only its own tool modules under `mcp/src/mate_mcp/tools/`, its tests, its rows in `mcp/INVENTORY.md`, and the Mate symbols assigned to its PR. A PR agent that needs a change to a shared MCP file or to a symbol assigned to another PR stops and reports it to the coordinator. The **owner** runs PR 01b and the steps marked owner-run.
+**Roles.** One **coordinator** agent dispatches the PR agents, merges PRs into `mcp` in dependency order, and is the only one that changes the shared MCP files after PR 01: the catalog entries themselves, the config schema, `mcp/tests/conftest.py` and `mcp/tests/fakes/`, `.github/workflows/`, and the Docker entry. A **PR agent** changes only the files its PR owns in the table below and the Mate symbols assigned to its PR. A PR agent that needs a change anywhere else stops and reports it to the coordinator. The **owner** does the owner setup before PR 01, runs PR 01b, and runs the checks marked owner-run.
 
-**Shared Mate symbols.** PR 01's inventory assigns every Mate function in `web/main.py`, `web/db_reader.py`, `web/command_client.py`, and `web/maintenance.py` that any PR will change to exactly one owning PR. Read-only use needs no assignment. If a PR needs to change a symbol another PR owns, it depends on that PR.
+| PR | Files it owns besides Mate symbols |
+| --- | --- |
+| Every PR | Its tool modules `mcp/src/mate_mcp/tools/<tool>.py`, its tests `mcp/tests/test_pr<NN>_*.py`, its rows in `mcp/INVENTORY.md`, the `implemented` flag of its own tools in `catalog.py`, and its own `mcp.db` migrations `mcp/src/mate_mcp/migrations/<NN>_*.sql` |
+| 01 | Every shared MCP file, as it creates them, including `auth.py` with a hook list for extra request checks, the migration runner, `results.py`, `audit.py`, `tokens.py`, and `mcp/scripts/` |
+| 06 | `mcp/src/mate_mcp/confirm.py` |
+| 09 | `mcp/src/mate_mcp/commands.py` |
+| 12 | `mcp/src/mate_mcp/operations.py` |
+| 13 | `mcp/src/mate_mcp/cloudflare.py`, registered through the `auth.py` hook list, plus `mcp/README.md`, `mcp/RELEASE-CHECKLIST.md`, `mcp/deploy/`, and `mcp/scripts/update-upstream.sh` |
+
+**Shared Mate symbols.** PR 01's inventory assigns every Mate function or constant under `web/`, `poller/`, and `run.sh` that any PR will change to exactly one owning PR. Read-only use and calls need no assignment. If a PR needs to change a symbol another PR owns, it depends on that PR, and the coordinator updates both dependency tables.
 
 **Open decisions.** When the code and this spec leave a decision open, the PR agent makes the choice that keeps Mate's existing behavior, records it in the PR description, and continues. It stops only for a choice that changes what the owner sees or can do, and reports it to the coordinator, who asks the owner.
 
@@ -332,8 +347,8 @@ Target `mcp` and use `feature/<pr-number>-<short-name>`. Land PR 01 before the o
 
 | PR and branch | Depends on | Work and acceptance |
 | --- | --- | --- |
-| **01** `feature/01-mcp-foundation` | Baseline | Agent-run. Inventory with symbol owners, the tool catalog, `config.toml` schema and both switches, errors and outcomes, fakes and fixtures, `mcp/requirements.txt`, the MCP CI workflow, and the docs checker. Disabled-by-default entry point, Host and Origin checks, rate limits, token command, audit log, and `mate_list_vehicles`. Strict VIN resolver, proven with a cloud schedule read against a fake cloud while the browser is on another car. Keep the standard launch path working. |
-| **01b** Owner-run, no branch | 01 | The owner runs `tailscale serve` for `/mcp`, enables Actions on the fork, connects Grok Bot, and runs `mcp/scripts/probe-grok.md`: discovery, a demo read, the 35-tool listing, the largest result Grok Bot accepts, an embedded file, a dummy secret from Grok Bot's vault, and an elicitation prompt, including whether the bot can answer it alone. PRs 02–06 do not wait for 01b. A 01b result that changes the catalog or the size bound goes to the coordinator before PRs 02–05 merge. |
+| **01** `feature/01-mcp-foundation` | Baseline | Agent-run, after the owner setup in the [Phase 0 plan](phases/00-foundation.md). Inventory with symbol owners, the tool catalog, `config.toml` schema and both switches, errors and outcomes, fakes and fixtures, `mcp/requirements.txt`, the MCP CI workflow, and the docs checker. Disabled-by-default entry point, Host and Origin checks, rate limits, token command, audit log, and `mate_list_vehicles`. Strict VIN resolver, proven with a cloud schedule read against a fake cloud while the browser is on another car. Keep the standard launch path working. |
+| **01b** Owner-run, no branch | 01 | The owner runs PR 01's image as a separate demo container, points `tailscale serve` at it, connects Grok Bot, and runs `mcp/scripts/probe-grok.md`: discovery, a demo read, the 35-tool listing, the largest result Grok Bot accepts, an embedded file, a dummy secret from Grok Bot's vault, and an elicitation prompt, including whether the bot can answer it alone. PRs 02–06 do not wait for 01b. A 01b result that changes the catalog or the size bound goes to the coordinator before PRs 02–05 merge. |
 
 ### Phase 1. Read-only parity
 

@@ -1,6 +1,6 @@
 # Phase 1. Read-only parity
 
-PRs 02–05 can branch from `mcp` once PR 01 lands. They give agents the data behind Mate's pages and keep local reads separate from explicit provider queries. Use the PR 01 schemas, resolver, and inventory. Each branch owns its adapter, tests, and inventory entries. Coordinate changes to `web/main.py` and `web/db_reader.py` by symbol, with one branch editing overlapping code at a time. [Shared contracts](../DEVELOPMENT-SPEC.md#tool-and-adapter-contracts)
+PRs 02–05 can branch from `mcp` once PR 01 lands. They give agents the data behind Mate's pages and keep local reads separate from explicit provider queries. Use the PR 01 schemas, resolver, and inventory. Each branch owns its adapter, tests, and inventory entries. Change a Mate symbol only if `mcp/INVENTORY.md` assigns it to your PR. To change one assigned elsewhere, ask the coordinator to add a dependency. [Roles](../DEVELOPMENT-SPEC.md#phases-and-pull-requests) · [Shared contracts](../DEVELOPMENT-SPEC.md#tool-and-adapter-contracts)
 
 | Landing order | Branch | Depends on | Handoff |
 | --- | --- | --- | --- |
