@@ -10,10 +10,11 @@ Land the confirmation flow in PR 06 first. PRs 07 and 08 can proceed in parallel
 
 ## PR 06. Confirmation through the agent
 
-- [ ] Implement both flows in the [main spec](../DEVELOPMENT-SPEC.md#confirmation-through-the-agent). Use elicitation when the client declares the capability: send a confirm request with the summary, normalized values, and target during the tool call, run the operation only on accept, and return `cancelled` on decline or dismiss. Treat a lost connection while waiting as a decline. Add a per-bearer-token setting that allows elicitation only.
+- [ ] Implement both flows in the [main spec](../DEVELOPMENT-SPEC.md#confirmation-through-the-agent). Use elicitation when the client declares the capability: send a confirm request with the summary, normalized values, and target during the tool call, run the operation only on accept, and return `cancelled` on decline or dismiss. Treat a lost connection while waiting as a decline. Refuse the token flow for a bearer token created with `--elicitation-only`.
 - [ ] For clients without elicitation, a call without a token to an operation that needs confirmation validates and normalizes the request, sends nothing, and returns `confirmation_required` with a one-line summary, the normalized values, the target, and a token. The token is bound to the agent, tool, target, and a hash of the normalized values, expires after five minutes, and works once.
-- [ ] Load the per-operation confirmation rules from the MCP config file, with the defaults from the main spec. A config change takes effect without a code change. Record each confirmation request and use in the audit log.
-- [ ] Test elicitation accept, decline, dismiss, and a dropped connection with a fake client, then once with Grok Bot. Test a bearer token limited to elicitation calling from a client without it. Test an expired token, a reused token, a token with a changed value, a token from another agent, a token after the agent's bearer token is revoked, and an operation whose rule changes from required to not required.
+- [ ] Read each operation's default rule from `catalog.py` and apply the `[confirm]` overrides from `config.toml` by operation ID. A config change takes effect without a restart. Record each confirmation request, accept, decline, and token use in the audit log.
+- [ ] Implement `mate_get_audit_log` with paging, filters by agent, tool, outcome, and time, and the `admin` scope.
+- [ ] Test elicitation accept, decline, dismiss, and a dropped connection with the fake MCP client from PR 01. Owner-run: repeat accept and decline once with Grok Bot after PR 01b. Test a bearer token limited to elicitation calling from a client without it. Test an expired token, a reused token, a token with a changed value, a token from another agent, a token after the agent's bearer token is revoked, and an operation whose rule changes from required to not required.
 
 ## PR 07. History and maintenance writes
 
