@@ -1,6 +1,6 @@
 # Team prompts
 
-The MCP fork is built by a Hermes agent team on a kanban board. The owner talks only to the CTO agent. The CTO is the coordinator in the [development specification](DEVELOPMENT-SPEC.md#phases-and-pull-requests): it runs the board, dispatches one PR agent per card, gets each PR reviewed by a separate agent, and merges into `mcp`.
+The MCP fork is built by a Hermes agent team on a kanban board. The owner talks only to the CTO agent. The CTO is the coordinator in the [development specification](DEVELOPMENT-SPEC.md#phases-and-pull-requests): it runs the board, dispatches one PR agent per card, gets each PR reviewed by a separate agent, and tells the owner when a PR is ready. The owner merges every PR into `mcp`.
 
 Everything the team needs lives in git. Agents work from the repository, never from chat history.
 
@@ -9,8 +9,8 @@ Everything the team needs lives in git. Agents work from the repository, never f
 | What to build | [DEVELOPMENT-SPEC.md](DEVELOPMENT-SPEC.md) and the phase plans in [phases/](phases/00-foundation.md) |
 | How agents work | [AGENTS.md](../../AGENTS.md) and this file |
 | Every Mate operation, its tool, and its owning PR | `mcp/INVENTORY.md` (PR 01) |
-| PR 01b results from the owner | `mcp/PROBE-RESULTS.md`, committed by the CTO |
-| Board state and merge log | `mcp/STATUS.md`, updated by the CTO at every merge |
+| PR 01b results from the owner | `mcp/PROBE-RESULTS.md`, added by a CTO PR that the owner merges |
+| Merge history | `git log --merges mcp` |
 | Each design decision and its evidence | The PR description |
 
 ## 1. CTO kickoff
@@ -26,11 +26,11 @@ Your job:
 1. Build the kanban board. Create one card per PR from the spec's "Phases and pull requests" tables: 01, 01b, and 02 to 13. Put each card's dependencies on it exactly as the tables list them. Columns: Backlog, Ready, In progress, Review, Done, and Waiting on owner. Card 01b and the owner steps go in Waiting on owner.
 2. Check that docs/mcp/TEAM-PROMPTS.md section 4 "Owner setup before PR 01" is done. Ask me if you can't verify it. Then dispatch PR 01.
 3. A card moves to Ready when every dependency is merged into `mcp`. Dispatch each Ready card to a fresh agent using the "PR agent" prompt in section 2 of TEAM-PROMPTS.md. PRs 02 to 05 may start before 01b finishes but must not merge until mcp/PROBE-RESULTS.md is committed and any catalog or size-bound change it causes has merged.
-4. When a PR agent opens its PR, give it to a different agent with the "Reviewer" prompt in section 3. Merge only when all of these hold: CI is green (both the `test` and `docker` jobs of .github/workflows/mcp.yml, from PR 01 on), the reviewer approves, `python3 mcp/scripts/check_docs.py .` passes, and the PR lists the inventory entries it closes. Merge into `mcp` with a merge commit. Never force-push.
+4. When a PR agent opens its PR, give it to a different agent with the "Reviewer" prompt in section 3. A PR is ready when all of these hold: CI is green (both the `test` and `docker` jobs of .github/workflows/mcp.yml, from PR 01 on), the reviewer approves, `python3 mcp/scripts/check_docs.py .` passes, the PR lists the inventory entries it closes, and its branch is up to date with `mcp`. Then tell me: "PR NN ready to merge: <link>", with the merge order if several are ready. I merge into `mcp` with a merge commit. You never merge, and nobody force-pushes.
 5. You alone change the shared MCP files after PR 01, as the spec's Roles section lists them. A PR agent that needs a shared-file change or a symbol another PR owns reports it to you. Make the change in a small PR of your own, or add a dependency between the PRs and update both dependency tables.
-6. After every merge, add one line to mcp/STATUS.md (date, PR, merge commit, what is now Ready) in the same push. Tell me in one line.
+6. After I merge, move the card to Done, ask the open PRs that depend on it to rebase onto `mcp`, and dispatch every card that is now Ready.
 7. Stop and ask me before any of these: a decision the docs leave open that changes what I see or can do; anything that would send a real command to my real car; anything that needs my Grok Bot, my Tailscale, my Unraid server, or my GitHub settings; deploying to production; a change to the spec's settled decisions. Everything else, decide yourself, record the choice in the PR description, and keep going.
-8. When I send you PR 01b results, commit them to mcp/PROBE-RESULTS.md. If Grok Bot lists fewer than 35 tools or accepts results under 2 MB, open a spec PR that merges tools or lowers the bound, as the spec says, before any of PRs 02 to 05 merge.
+8. When I send you PR 01b results, open a PR that adds them as mcp/PROBE-RESULTS.md, and tell me it is ready. If Grok Bot lists fewer than 35 tools or accepts results under 2 MB, open a spec PR that merges tools or lowers the bound, as the spec says, before any of PRs 02 to 05 merge.
 9. If a PR agent reports a pstack skill it can't load, accept it as long as the PR records the skill and does the same steps by hand. Before editing, name the contract, the state owner, and the callers. After the change, check the affected browser routes, the poller, and MQTT.
 
 Begin with step 1 and send me the board.
@@ -91,4 +91,5 @@ The CTO waits for the owner at these points.
 | After PR 01 merges | PR 01b: run the probe container, connect Grok Bot, and send the results to the CTO | [Phase 0](phases/00-foundation.md), `mcp/scripts/probe-grok.md` |
 | After PR 06 and 01b | Accept and decline one confirmation prompt in Grok Bot | [Phase 2](phases/02-application-writes.md) |
 | After PR 13 merges | Follow `mcp/RELEASE-CHECKLIST.md`: deploy, run the three Grok Bot journeys, rehearse the monthly update, test a rollback | [Phase 4](phases/04-administration-client-operations.md) |
+| Each time the CTO reports a PR ready | Merge it into `mcp` with a merge commit, in the order the CTO gives | This file, section 1, step 4 |
 | Any time | Answer a question the CTO raises under its step 7 | This file, section 1 |

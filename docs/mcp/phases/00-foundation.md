@@ -50,7 +50,7 @@ Follow `mcp/scripts/probe-grok.md` from PR 01. The production Mate container on 
 - [ ] Call `probe_export` and record whether Grok Bot hands the embedded CSV to the owner.
 - [ ] Store a dummy secret in Grok Bot's vault or a secure secret card and record whether Grok Bot can pass it to `probe_secret` without the value appearing in the chat.
 - [ ] Set `probe = false`, restart the container, and run discovery and `mate_list_vehicles` against the demo data.
-- [ ] Give the results to the coordinator, who commits them to `mcp/PROBE-RESULTS.md`. If Grok Bot lists fewer than 35 tools or accepts less than 2 MB, the coordinator updates the catalog or the size bound in the spec before PRs 02–05 merge.
+- [ ] Give the results to the coordinator, who opens a PR adding them as `mcp/PROBE-RESULTS.md` for the owner to merge. If Grok Bot lists fewer than 35 tools or accepts less than 2 MB, the coordinator updates the catalog or the size bound in the spec before PRs 02–05 merge.
 
 ### Verification
 
@@ -61,4 +61,4 @@ Follow `mcp/scripts/probe-grok.md` from PR 01. The production Mate container on 
 
 ## Exit gate
 
-PR 01 records the base SHA and lands every shared contract above with CI green. PRs 02–06 can start. PR 01b's results are recorded in the spec before PRs 02–05 merge.
+PR 01 records the base SHA and lands every shared contract above with CI green. PRs 02–06 can start. PRs 02–05 do not merge until `mcp/PROBE-RESULTS.md` and any catalog or size-bound change it causes have merged.
