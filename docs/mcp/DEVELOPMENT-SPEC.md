@@ -1,0 +1,277 @@
+# LeapMotor Mate MCP development specification
+
+## Objective and baseline
+
+Give the owner's AI agents authenticated access to everything LeapMotor Mate can show and do, so the owner never needs to open or log in to Mate. Agents read structured data and call typed operations. Mate continues to own its database, vehicle sessions, integration credentials, validation, and communication with the car. When an operation needs confirmation, the agent asks the owner in its own conversation. Mate never asks for an approval in its own UI. The deployment target is the existing standalone Docker installation on Unraid.
+
+The first release supports one agent client, chosen in PR 01. Grok Bot, Hermes Agent, and Clawdbot/OpenClaw are the candidates. The other clients follow after release, using the same server.
+
+This specification uses upstream v5.10.5 at commit `291aab10e9b920a8d40c66800ea8f42a02366b71` as the planning baseline. PR 01 records the implementation base and any differences from that baseline. [Upstream repository](https://github.com/ProtossBlaster/leapmotor-mate) · [Mate user manual](../USER-MANUAL-EN.md) · [Vehicle capabilities](../CAPABILITY-PROFILE.md)
+
+### Out of scope
+
+- An approval page or any other owner workflow inside Mate.
+- OAuth. Agents authenticate with static bearer tokens.
+- CI checks that compare the inventory with the route and command registries.
+- Automated upstream release detection and update PRs. Upstream updates are a manual monthly procedure.
+- Changes to Mate's own calculations, including pricing. The MCP reports what Mate computes.
+- Testing more than one agent client before the first release.
+
+## Architecture
+
+Use the existing Mate web process for MCP. Provide a Docker-specific ASGI entry point under `mcp/` that dispatches the exact `/mcp` transport path to an authenticated MCP application. Send all other paths through the existing FastAPI app and middleware. Run the SDK and web lifecycles in the same process, with one web worker. Keep the standard Mate image and launcher entry available. With MCP disabled or unconfigured, Mate continues to start and the MCP route stays closed.
+
+Package the implementation as `mate_mcp` under `mcp/src/`. Leave `mcp/__init__.py` absent so `import mcp` resolves to the installed SDK. Without the SDK installed, `import mcp` resolves to the directory as a namespace package instead of failing, so PR 01 adds an import check. Keep the transport, tool definitions, policy, confirmation, audit, inventory, tests, and Unraid assets in `mcp/`. Where a browser handler owns validation or a side effect, extract a shared Mate operation and leave rendering in the handler. Keep MCP state in a separate SQLite database under `/data/mcp/` for tokens, pending confirmations, and the audit log. The Mate database keeps its existing schema.
+
+An HTTP sidecar would need web cookies or a new privileged internal API, and a second process would own its own command state. The in-process entry shares command policy, cooldown, and sessions with Mate. The isolated ASGI dispatch also avoids the login and setup redirects that the existing `setup_check` middleware applies to browser paths. Mate currently starts `web/main.py` as a script, which then calls `uvicorn.run("main:app")` and imports the module a second time. Initialize the SDK once in the serving app's lifespan. [Web middleware and routes](../../web/main.py) · [Web launcher](../../run.sh) · [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
+
+```mermaid
+flowchart LR
+    Agent[Agent runtime] -->|Private HTTPS and bearer token| Proxy[Private reverse proxy]
+    Proxy --> ASGI[Mate web process]
+    ASGI --> MCP[MCP transport and tool policy]
+    ASGI --> Web[Mate web routes]
+    MCP --> State[(MCP tokens, confirmations, audit)]
+    MCP --> Services[Shared Mate operations]
+    Web --> Services
+    Services --> DB[(Mate database)]
+    Services --> Session[Existing Mate vehicle and integration clients]
+    Poller[Existing Mate poller] --> DB
+    Session --> Car[Leapmotor cloud and vehicle]
+```
+
+### Tool and adapter contracts
+
+- Register each tool with an explicit input schema, output schema, scope, target type, side-effect class, confirmation rule, and availability check. Use domain-specific names prefixed `mate_`. Validate enumerated actions against Mate's own command metadata. Enforce every permission again on invocation. Set MCP annotations to describe side effects for clients.
+- Give each call a context with `request_id`, `agent_id`, scopes, and optional `vehicle_id`. Return a stable opaque ID from `mate_list_vehicles`. Require `vehicle_id` for every vehicle operation, even on a single-car install. Use a distinct instance target for shared configuration, wallbox mappings, and other install-wide state.
+- Resolve the vehicle against current account membership. Pin `db_reader.vehicle_scope()` inside one synchronous worker until the operation returns. Its thread-local scope cannot span an `await`. Never change the global sidebar selection to service MCP. Verify ownership for every ID-based read and write, including both records in a merge. Existing direct lookups such as `get_charge(id)` need explicit ownership guards. [Vehicle scoping and data access](../../web/db_reader.py)
+- Carry a resolved target with the account identity, local vehicle ID, and exact VIN across every cloud call and background task. Pass the VIN explicitly and fail if the cloud does not list it. `LeapmotorSession._target()` falls back to the first car on the account when the selection does not match, so cloud-backed adapters must use the strict resolver from PR 01. Cached local reads stay available during a cloud outage for cars verified earlier on the same account, and report when membership was last verified. [Cloud readers and vehicle targeting](../../web/command_client.py)
+- Project fields into structured results. Include `as_of`, data source, freshness, and the units relevant to the result. Use UTC ISO 8601 timestamps and include the IANA time zone for calendar periods and schedules. Use half-open date ranges. Keep missing and stale readings distinct from `0` and `false`. Preserve Mate's measurement and cost semantics, including logged versus estimated values, net versus billed kWh, and price coverage. Include currency wherever money is returned.
+- Use cursor paging for history with stable time-and-ID ordering. Default to 50 and cap at 200 list items. Return a continuation or an explicit limit error. Add structured output and a short text fallback that respects the same permissions.
+- Use stable tool errors: `invalid_argument`, `forbidden`, `not_found`, `not_ready`, `unsupported_capability`, `integration_unavailable`, `stale_state`, `conflict`, `rate_limited`, and `confirmation_required`. Exclude raw cloud replies, stack traces, and provider exception text from results. An unavailable vehicle capability must never become an invitation to dispatch a raw command.
+- Read tools call domain functions directly. Avoid the page `_ctx()` builder, which prices default Home charges and starts charger-locator, EC, and elevation sweeps while rendering.
+
+Representative contracts for PR 01 to freeze:
+
+| Tool | Required input | Structured result |
+| --- | --- | --- |
+| `mate_list_vehicles` | None | Vehicles on the current account with opaque IDs, model, and capabilities |
+| `mate_get_vehicle_status` | `vehicle_id` | Telemetry, field availability, freshness, and observation time |
+| `mate_list_trips` | `vehicle_id`, date window | Page of trips and optional `next_cursor` |
+| `mate_get_charge_prices` | Instance target | Price modes, currency, tariff bands, and configured source status |
+| `mate_update_trip_metadata` | `vehicle_id`, `trip_id`, a patch with at least one of `note`, `drive_mode`, `one_pedal`, `classification`, `purpose`, or `business_partner` | Updated metadata and audit reference |
+| `mate_vehicle_command` | `vehicle_id`, enumerated `command`, typed parameters, optional `confirmation_token` | `done`, `accepted_unconfirmed`, `refused` with reason, or `confirmation_required` |
+| `mate_get_command_status` | `vehicle_id`, command log ID | Readback state of a command Mate accepted |
+
+### Shared operation boundaries
+
+Use shared Mate operations with an explicit vehicle or instance target. Browser handlers resolve their own target and pass it in. MCP resolves its target from the vehicle ID. A trip patch carries only supplied fields and represents a clear with an explicit null. A schedule write carries the target and a fingerprint of the snapshot it was based on.
+
+| Owner | Contract |
+| --- | --- |
+| MCP under `mcp/src/mate_mcp/` | Authenticate the token, resolve the target, apply scopes and confirmation rules, project results. |
+| Mate database operations in `web/db_reader.py` or the domain module | Run local reads in a scoped worker. Apply typed changes with ownership checks in the write transaction. |
+| Mate vehicle session in `web/command_client.py` | Accept an explicit VIN for cloud reads and dispatch. Return a call-local result with the vehicle and source, or a typed failure. |
+
+## Access and confirmation
+
+### Network and tokens
+
+Start with MCP disabled. Enable it only on a private HTTPS hostname reached by LAN, VPN, or an isolated container network. The reverse proxy restricts `/mcp` to that network and strips incoming forwarded headers. Validate Host and any supplied Origin against exact allowlists. Keep port `4000` off any network an agent can reach directly. Keep Mate's standalone web password set so direct browser routes stay protected. The owner does not need to use it. [Current Compose networking](../../docker-compose.yml) · [Mate web security](../../web/security.py)
+
+Authenticate every MCP request, including tool discovery, with a bearer token. Give each agent deployment its own token. Store only token digests. Provision tokens with a command run in the container (`docker exec … python -m mate_mcp.tokens create --agent <name> --scopes …`), which prints the secret once. The same command lists, rotates, and revokes tokens. Tokens never appear in tool inputs, outputs, errors, or logs. Pass no agent token to Mate's cloud or any other service.
+
+### Scopes
+
+| Scope | Grants |
+| --- | --- |
+| `read` | Vehicle status and history summaries, statistics, reports, events, battery health, maintenance, schedules, settings with secrets masked. Coordinates, addresses, place names, routes, and free text are omitted. |
+| `location` | Coordinates, addresses, named places, tracks, maps, GPX, and lookups that send the car's position to a provider. |
+| `record_text` | Notes, trip purpose, and business partner text wherever they appear, including search and CSV. |
+| `edit` | Changes to Mate's records and settings: trips, charges, prices, places, fuel, maintenance, preferences, integrations. |
+| `control` | Vehicle commands, charge limit, schedules, Prepare car, Ready automation, destinations, wallbox current. |
+| `admin` | Account, credentials, PIN, backups and restore, demo mode, logout, factory reset, research mode, diagnostics bundle. |
+
+`location` and `record_text` exist because a cloud-hosted agent such as Grok Bot sends results to its provider. Grant them only to agents that should see that data.
+
+### Confirmation through the agent
+
+Some operations need the owner's explicit yes before they run. The agent asks for it in its own conversation:
+
+1. The agent calls the tool without a `confirmation_token`. MCP validates and normalizes the request, sends nothing, and returns `confirmation_required` with a one-line summary, the exact normalized values, the target, and a token that expires in five minutes.
+2. The agent shows the summary to the owner and waits for a yes.
+3. The agent calls the same tool again with the token. MCP checks that the token matches the same agent, target, and normalized values, then runs the operation. A changed value needs a new token. Each token works once.
+
+This makes the agent stop and show the exact action before running it. Mate cannot verify that a person said yes, so the owner trusts the agent with any token that has `control` or `admin`.
+
+The confirmation rule for each operation lives in the MCP config file, so the owner can change it without code changes. Defaults:
+
+| Confirmation | Operations |
+| --- | --- |
+| Required | Unlock, open trunk, open windows, unlock charge cable, sentry off, deleting records, merges, CSV import, cloud-history import, restore, factory reset, logout, account or credential changes, demo mode switch |
+| Not required | Everything else, including climate, seats, steering wheel and mirror heat, lock, close windows and trunk, sunshade, find car, battery preheat, charge limit, schedules, Prepare car, destinations, wallbox current, record and settings edits |
+
+### Secrets through the agent
+
+Agents can set the Leapmotor account, the operation PIN, integration secrets, and the Mate web password, so the owner never needs Mate's UI. Secret fields are write-only. Tools report whether a secret is configured and never return its value. A secret given to a cloud-hosted agent passes through that agent's provider, so the owner chooses which agent gets `admin`.
+
+### Audit log
+
+Write one audit row per write, command, and confirmation: server time, agent, target, tool, safe summary of the change, outcome, and Mate's command log ID where available. Keep addresses, coordinates, free text, secrets, and raw payloads out of the summary. Expose the log through `mate_get_audit_log` with `admin`.
+
+## Vehicle behavior
+
+Extract or reuse an explicit-target command operation that the browser route can also call. Keep Mate's model, capability, refusal, motion, operation PIN, cooldown, toggle, demo, and readback behavior. `run_command` owns several of these checks today. The seat, window, climate, charging, navigation, and Prepare car handlers have their own validation and need separate adapters. `LeapmotorSession.execute` keeps mutable receipt state, so return a call-local receipt and scope background verification to the same vehicle and command log row. Preserve serialization with concurrent browser calls. Trace the MQTT, poller, and Ready automation paths and preserve their lock and cooldown behavior. [Web operations](../../web/main.py) · [Vehicle session](../../web/command_client.py) · [Capability and refusal logic](../../poller/mate_api_runtime/ui_command_access.py) · [Ready automation](../../poller/ready_automation.py)
+
+Mate's command cooldown is one timer for the whole web process (`_last_command_at`), not one per car. MCP shares that timer, so a browser command and an MCP command to any car wait for each other. A per-car cooldown would change Mate's behavior and is out of scope.
+
+Some browser commands resolve a toggle at dispatch time. MCP takes explicit desired states (`on`/`off`, `open`/`close`, a percentage) and maps them to the action Mate would send for that state. A confirmation token is bound to the resolved action. If the car's state changes so that the same request would do the opposite, the token is rejected and the agent asks again.
+
+Poll boost through MCP affects the named vehicle only, through the per-vehicle boost setting. The existing `/api/boost` route boosts every car and stays as it is. Status refresh is a separate operation that may query the cloud and store a frame. [Polling and refresh handlers](../../web/main.py) · [Per-car boost settings](../../web/db_reader.py)
+
+For schedule changes, read the current schedule, apply the change, and write it back under the per-vehicle lock, preserving unrelated entries and Mate's handling of spent one-shots. An unavailable read sends nothing. If the schedule changed between the agent's read and the write, return `conflict` with the new snapshot. Coordinate with MQTT charge-limit and charge-schedule writes in the poller process. The official app can still change a plan between read and write, so verify by readback and report uncertainty. [Schedule handlers](../../web/main.py) · [Vehicle scheduler](../../web/command_client.py) · [MQTT charge controls](../../poller/main.py)
+
+Prepare car Off runs several independent commands. Report each step as confirmed, accepted, rejected, or unknown. Never retry a step automatically.
+
+The tool catalog provides no generic HTTP, SQL, shell, MQTT topic, cloud call, Home Assistant service, or arbitrary URL operation. A physical command must be one Mate already supports for that vehicle or integration.
+
+## Capability inventory
+
+PR 01 lands an action-level inventory as a checklist in `mcp/INVENTORY.md`: menu entries, routes, form actions, the command and MQTT registries, poller rules, feature flags, and documented features. Each operation gets a stable ID, its upstream source and symbol, target, scope, side effects, confirmation rule, availability gates, owning PR, and test. Record one disposition per operation:
+
+| Disposition | Required evidence |
+| --- | --- |
+| MCP tool | Tool name, schemas, documented errors, and a test through the authenticated MCP entry point |
+| Existing integration | The MQTT, EVCC, or notification behavior that already covers it, and the matching structured read |
+| Rendering only | The route only renders a page fragment for data another tool already returns |
+| Unavailable | The upstream gate on the model, build, or provider, and a test that discovery and invocation respect it |
+
+Every operation in Mate becomes an MCP tool unless it is rendering only, covered by an existing integration, or unavailable. There is no "owner workflow" disposition. Update the inventory by hand in each PR and during each monthly upstream update.
+
+| Area | Reads and outputs | Writes and actions | Main integration points and owner |
+| --- | --- | --- | --- |
+| Overview, vehicle, and vehicle picker | Vehicle list, model, capabilities, status and freshness, odometer, range, live trip, last poll and position, charge state, V2L, tyre pressure and history, configured battery pack, car picture | Status refresh and per-car poll boost | `db_reader.get_vehicles`, `get_latest_status`, `get_tyre_pressure_days`, `get_v2l_status`, Overview and Vehicle routes. PRs 02, 09. |
+| Cloud link and polling history | Mate → cloud → car status, observation age, failure category, next retry, the last 24 hours in five-minute windows, seven days of counts | Refresh and boost through Overview operations | `db_reader.data_link`, `polling_summary`, `/api/link-pill`, `/api/polling-card`. PRs 02, 09. |
+| Trips and Map | List, filters, calendars, search, details, energy breakdown, speed and elevation, similar trips, route points, map tracks, station summaries, notes and metadata, CSV and GPX | Notes, drive mode and One-Pedal tags, drivers log, address lookup, elevation enrichment, merge preview and merge, unmerge, convert or revert EC estimates, delete | `db_reader.get_trips`, `get_trip_detail`, `save_trip_note`, `get_trip_route`, `get_trip_track`, `get_similar_trips`, `search_trips`, `get_all_track`. PRs 03, 07, 12. |
+| Charges | Live and historical sessions, calendar, filters, details, power and SoC curves, temperature, energy and price basis, place labels, station lookup, import template, CSV | Notes, manual add and edit, odometer, type and tariff overrides, cost and free flags, gross and solar kWh, reconstructed times, locations, merge, unmerge, delete, CSV import, missed-charge reconstruction | `db_reader.get_charges`, `get_charge`, `get_charge_power_curve`, `charge_energy_view`, `web/charge_import.py`, charge and diagnostics handlers. PRs 03, 07, 12. |
+| Charge Prices and charging places | Flat, time-of-use, dynamic and custom meter modes, tariff bands, cost basis, currency, Home Assistant entities used for pricing | Rates, bands, and mode, sensors, named places and defaults, Auto Home | `db_reader.get_charge_prices`, `get_cost_config`, `compute_cost`, `price_coverage`, Costs and charging-place handlers. PRs 03, 08. |
+| Statistics, Events, and Reports | Totals, consumption, energy, efficiency, monthly series, chart data, energy since charge or by period, event timeline and observation groups, monthly reports and cloud comparison | Refresh of cloud-backed reports and energy series | `db_reader.get_stats_summary`, `get_monthly_stats`, `stats_chart`, `get_events_grouped`, `get_monthly_report`, `_report_month_bounds`, energy routes. PRs 04, 09. |
+| Battery health and REEV | Usable capacity, samples, SoH, parked drain, battery temperatures, full charges, REEV range and fuel, fuel purchases, detected refuels | Battery pack and estimation settings, fuel purchases, confirm or dismiss detected refuels | `db_reader.get_battery_health`, `get_vampire_drain`, `list_fuel_purchases`, `list_fuel_detected`, REEV and fuel handlers. PRs 02, 04, 07, 08. |
+| Maintenance | Due and overdue service, baselines, visits and events, tyre seasons, wear, odometer history | Log or remove service and events, record a visit, baseline, prior tyre mileage | `web/maintenance.py` including `compute`, `add_visit`, `events_view`, `tyre_seasons`. PRs 04, 07. |
+| Navigation | Last and current address, forward and reverse geocoding, nearby chargers | Send a destination to the car | `web/geocode.py`, `web/charger_locator.py`, `/api/nav/*`, `command_client.send_destination`. PRs 05, 11. |
+| Commands | Supported commands, safety prerequisites, command history, outcomes, readback | Every entry in `_COMMANDS` and the parameterized endpoints the car supports: lock, unlock, trunk, find car, windows, sunshade, climate modes, temperature, fan, recirculation, defrost, seat heat and ventilation, steering and mirror heat, battery preheat, charge cable release, sentry | `run_command` and dedicated handlers in `web/main.py`, `web/command_client.py`, `ui_command_access.py`, `command_contracts.py`. PRs 09, 10. |
+| Scheduling and Prepare car | Charge target and plan, charge and climate schedules, Prepare car entries, Ready automation | Charge limit, schedules, Prepare car now and off, Ready automation | `/api/charge-limit`, `/api/charge-schedule`, `/api/climate-schedule`, `/api/prepare-car/*`, `web/command_client.py`, `poller/ready_automation.py`. PRs 05, 11. |
+| Wallbox and Home Assistant | Connection status, entity mapping, live meter, sessions and comparisons, profiles | Max current, entity mapping, keywords, Auto Home, profiles (save, load, delete), connection test | `/wallbox`, `/api/wallbox/*`, `/api/settings/wallbox*`, `web/ha_client.py`. PRs 05, 08, 11. |
+| EVCC | SoC, plug, charging and climate state, range, odometer through vehicle reads | MQTT and EVCC settings through Settings writes | `poller/mqtt.py` `_publish_evcc`. [EVCC setup](../EVCC.md). PRs 02, 08. |
+| Settings and integrations | Units, language, currency, time zone, maps, polling, retention, capacity, charge detection, trip defaults, elevation and weather, advanced settings, ABRP, MQTT, ntfy, geocoder, charger locator, Home Assistant | Typed settings updates, resets, connection tests, backfills, secrets (write-only) | Settings routes, `db_reader`, `web/ha_client.py`, `web/mqtt_check.py`, `poller/abrp.py`, `poller/ntfy_push.py`. PRs 05, 08, 12. |
+| Diagnostics, exports, setup, and administration | Diagnostics, log and health summaries, exports, update status, setup readiness, account and certificate status | Cloud-history import, missed-charge reconstruction, database backup and restore, account link and logout, PIN and password, factory reset, demo mode | `web/diagnostics.py`, `/api/export/*`, `/api/import/database`, `/api/setup/*`, `/api/account/*`, demo routes. PR 12. |
+| BetaTester research | Research status and logbook | Logbook entries, consent, encrypted research bundle | `web/research.py`, `/reev`, `/api/research/*`, `/research/consent`. PR 12. |
+
+Honor upstream BEV/REEV, model, account, beta, demo, and provider gates. Charge start and stop appear in the vendored compatibility layer but not in Mate's UI. Offer them only if Mate exposes a supported path for the model. [Vehicle compatibility layer](../../poller/vendor/leapmotor_cloud/mate_compat.py)
+
+### Domain details
+
+- **Trip metadata and merging.** Omission preserves a field. An explicit null clears it. A Boolean `false` stores One-Pedal off. Validate the existing drive-mode and classification enums and the 200-character limit on purpose and business partner. Apply patches to the owned trip, including the parent of a merged trip. MCP trip merge stays local. Cloud energy conversion is a separate operation. [Trip form and CSV](../../web/main.py) · [Trip metadata storage](../../web/db_reader.py)
+- **Pricing.** Rates and bands apply when a charge is first priced. Confirmed costs stay frozen. A per-charge correction uses the existing correction rules. Turning on Auto Home can price pending wallbox-measured charges immediately. The tool returns how many charges it priced and the total.
+- **CSV import.** Use Mate's parser and matching rules. A call without a token returns the preview (rows to add, odometers to update, unchanged, rejected) and the confirmation token. Reject rows that match two existing charges equally, or that compete to update the same charge. Commit the valid rows together. [CSV parser](../../web/charge_import.py) · [Charge imports and matching](../../web/db_reader.py)
+- **Cloud-history import.** Use the poller's time zone for the preview and the run, and hand the run to the existing history worker. [History worker](../../poller/mate_api_runtime/history_worker.py)
+- **Events.** Return an observation group and common timestamp for changes from the same reading. Keep trip, charge, and command rows separate. Support group, kind, text, and date filters under the scopes. [Events release notes](../releases/v5.10.5.md)
+
+## Phases and pull requests
+
+Target `mcp` and use `feature/<pr-number>-<short-name>`. Land PR 01 before the others. After that, PRs whose dependencies have landed can proceed in parallel. Change a shared Mate file through one branch at a time, or agree on the extraction boundary first. If the code and this spec leave a user-facing decision open, ask the owner before implementing it.
+
+### Phase 0. Foundation
+
+[Phase 0 development plan](phases/00-foundation.md)
+
+| PR and branch | Depends on | Work and acceptance |
+| --- | --- | --- |
+| **01** `feature/01-mcp-foundation` | Baseline | Inventory checklist, typed boundaries, and fixtures. Pin the SDK on Python 3.12. Disabled-by-default entry point, private access policy, token command, audit log, and `mate_list_vehicles`. Strict VIN resolver, proven with a cloud schedule read against a fake cloud while the browser is on another car. Keep the standard launch path working. Choose the first client and run discovery and a demo read from it. |
+
+### Phase 1. Read-only parity
+
+[Phase 1 development plan](phases/01-read-only-parity.md)
+
+| PR and branch | Depends on | Work and acceptance |
+| --- | --- | --- |
+| **02** `feature/02-overview-vehicle-battery` | 01 | Overview, Vehicle, Cloud link, polling history, live charge and trip, V2L, tyres, battery health, parked drain. Test BEV and REEV, sparse and stale readings, and the browser switching cars during a call. |
+| **03** `feature/03-trips-charges-prices` | 01 | Trips, routes, Map, charges, curves, places, and price reads. Preserve merged-record semantics and the difference between unpriced and free. Test IDs from the other car, search with and without `location` and `record_text`, and cursor boundaries. |
+| **04** `feature/04-statistics-events-reports` | 01 | Statistics, chart data, Events, Reports, REEV and fuel, Maintenance. Match Mate's numbers at DST and month boundaries and for an incomplete month. |
+| **05** `feature/05-integrations-read` | 01 | Navigation lookups, wallbox, schedules, Ready automation, settings and integration status with secrets masked. Test unavailable providers and schedule reads on two cars. |
+
+### Phase 2. Application writes
+
+[Phase 2 development plan](phases/02-application-writes.md)
+
+| PR and branch | Depends on | Work and acceptance |
+| --- | --- | --- |
+| **06** `feature/06-confirmation` | 01 | Confirmation tokens and the per-operation confirmation config. Test expiry, single use, a changed value, another agent's token, and a revoked agent token. |
+| **07** `feature/07-history-maintenance-writes` | 03, 04, 06 | Trip, charge, fuel, and maintenance writes. Test explicit clears, wrong-car IDs, CSV preview and import, and merges and deletes behind confirmation. |
+| **08** `feature/08-pricing-configuration` | 03, 05, 06 | Charge prices, charging places, wallbox settings and profiles, and all Settings writes, with secrets write-only. Test that confirmed and manual costs stay unchanged and that secrets never come back. |
+
+### Phase 3. Vehicle and integration actions
+
+[Phase 3 development plan](phases/03-vehicle-and-integration-actions.md)
+
+| PR and branch | Depends on | Work and acceptance |
+| --- | --- | --- |
+| **09** `feature/09-shared-command-service` | 02, 06 | Explicit-VIN command dispatch, call-local receipts, refresh and per-car boost. Route the browser handlers through it. Test a VIN that vanishes, the browser switching cars during dispatch, and readback. Use a fake cloud. |
+| **10** `feature/10-vehicle-commands` | 09 | Every supported `_COMMANDS` entry and slider action, discovered from the command registry. Test each against model gates, motion, PIN, cooldown, confirmation, demo, and accepted versus confirmed outcomes. |
+| **11** `feature/11-schedules-navigation-wallbox` | 05, 08, 09 | Charge limit and schedules, climate schedules, Prepare car, Ready automation, destinations, wallbox current. Test a failed read, a competing MQTT change, overnight and recurring times, and per-step Prepare car Off results. |
+
+### Phase 4. Administration and release
+
+[Phase 4 development plan](phases/04-administration-client-operations.md)
+
+| PR and branch | Depends on | Work and acceptance |
+| --- | --- | --- |
+| **12** `feature/12-admin-exports-parity` | 05, 07, 08, 10, 11 | Diagnostics, exports, cloud-history import, backfills, account, PIN and password, backup and restore, factory reset, demo mode, research. Close every inventory entry. |
+| **13** `feature/13-unraid-release` | 12 | Unraid Compose, private networking, image pinning, token procedure, MCP and control switches, backup and rollback, the monthly upstream update procedure, and the end-to-end journeys with the first client. |
+
+Every PR names the inventory entries it closes, the Mate functions it relies on, the behavior it changes, and the commands that reproduce its tests. Every tool needs tests through the authenticated entry point for result shape, behavior, invalid input, scopes, wrong targets, and each side effect.
+
+## Verification and release
+
+- Run upstream CI as defined in `.github/workflows/ci.yml`. Run `python -m pytest -q mcp/tests` for MCP. The default pytest collection points at `tests/`, so the explicit MCP invocation is required. [Upstream CI](../../.github/workflows/ci.yml) · [Pytest configuration](../../pytest.ini)
+- Use seeded demo data, a temporary database, and a second vehicle fixture. Block outbound access to Leapmotor, Home Assistant, MQTT, and geocoder endpoints in tests. Fake the cloud and integration clients at their boundaries while running real Mate validation and persistence. Cover accepted, confirmed, refused, and timed-out vehicle outcomes. A test against the real car needs the owner's explicit agreement for that car and action. [Vehicle scoping regression](../../tests/test_vehicle_scoping.py) · [Vehicle command attribution](../../tests/test_a_command_goes_to_the_car_you_picked.py) · [Readback regression](../../tests/test_a_command_is_settled_by_the_cars_state.py) · [Prepare car one-shots](../../tests/test_prepare_car_oneshots.py)
+- Check the fork image and the untouched upstream startup with disposable volumes: MCP on and off, setup incomplete, demo mode, `/healthz`, private TLS, missing and revoked tokens, Host and Origin checks, a record edit, and a simulated command.
+- Run three journeys with the first client: list vehicles and read status, query a month of history, and run a simulated command that needs confirmation. Record the client version, where it runs, the SDK and protocol revision, and the date.
+
+PR 01 records the MCP protocol revision the pinned SDK advertises and the transport behavior the first client actually uses. The spec does not assume a revision in advance.
+
+### Unraid deployment
+
+Ship an example configuration for the existing `/data` mount, the MCP state under `/data/mcp/`, and a proxy on a private Docker network or LAN/VPN address. Keep tokens out of the image and repository. Add two switches: MCP on or off, and control on or off. With control off, `control` and `admin` tools return `forbidden` and reads and edits keep working. Saved vehicle schedules and Ready rules keep running when either switch is off or an agent token is revoked. Agents can list and remove them through MCP.
+
+Before deploying a new image, take a backup of `/data` and record the running image digest. Pin the fork image by digest in Unraid and turn off automatic updates for the container. Start with a read-only token, confirm the private route and vehicle targeting, then issue tokens with `edit` and `control`. To roll back, start the previous digest. If an upstream schema migration ran, restore the matching backup first.
+
+## Upstream maintenance
+
+| Branch | Purpose |
+| --- | --- |
+| `main` | Exact mirror of upstream `main`. Only fast-forwarded from upstream. |
+| `mcp` | The fork. Feature and update branches merge here. |
+| `feature/*` | Development branches from `mcp`. |
+| `upstream/<version>` | Monthly update branches from `mcp`. |
+
+Turn off the inherited release, image publishing, and add-on sync workflows in the fork's repository settings. Publish the fork image under its own name. [Inherited image workflow](../../.github/workflows/docker-publish.yml)
+
+### Monthly update
+
+Run `mcp/scripts/update-upstream.sh <tag>` once a month. It:
+
+1. Fetches upstream, fast-forwards `main`, and stops if `main` diverged.
+2. Creates `upstream/<tag>` from `mcp` and merges the release tag with a merge commit.
+3. Stops on a conflict and prints the conflicting paths.
+4. Runs upstream pytest, `python -m pytest -q mcp/tests`, and the Docker build.
+
+The maintainer resolves any conflicts, reviews the Mate functions listed in the adapter dependency inventory for changed signatures or behavior, updates `mcp/INVENTORY.md` for new routes and commands, and merges the branch into `mcp`. Deploy with the Unraid procedure above.
+
+### Adapter dependency inventory
+
+For each Mate internal function MCP uses, record in `mcp/INVENTORY.md` the module and symbol, expected input and result, target scoping, threading assumptions, whether it writes or calls a provider, and the test that proves the contract. For example, `db_reader.get_trip_track` needs explicit row ownership, `db_reader.vehicle_scope` requires synchronous scoping, and command dispatch must keep the original VIN through verification.
+
+## Release completion
+
+The release is complete when every inventory operation has a tested disposition, the three journeys pass with the first client through the real Docker entry, and the monthly update script has run once against a real upstream release. Production deployment is the owner's decision after those checks.
