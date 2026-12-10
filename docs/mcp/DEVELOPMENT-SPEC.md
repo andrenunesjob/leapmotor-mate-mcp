@@ -18,6 +18,7 @@ This specification uses upstream v5.10.5 at commit `291aab10e9b920a8d40c66800ea8
 - Automated upstream release detection and update PRs. Upstream updates are a manual monthly procedure.
 - Changes to Mate's own calculations, including pricing. The MCP reports what Mate computes.
 - Testing more than one agent client before the first release.
+- Tailnet access rules and paid Tailscale features. The free plan is used, and Grok Bot keeps the tailnet access it already has.
 
 ## Architecture
 
@@ -167,46 +168,16 @@ Use shared Mate operations with an explicit vehicle or instance target. Browser 
 
 ### Network and tokens
 
-Start with MCP disabled. Validate Host and any supplied Origin against exact allowlists. Keep port `4000` off any network an agent can reach directly. Keep Mate's standalone web password set so direct browser routes stay protected. The owner does not need to use it. [Current Compose networking](../../docker-compose.yml) · [Mate web security](../../web/security.py)
+Start with MCP disabled. Validate Host and any supplied Origin against exact allowlists. Port `4000` and Mate's web password stay as the owner has them today. [Current Compose networking](../../docker-compose.yml) · [Mate web security](../../web/security.py)
 
 Because Grok Bot calls from xAI's cloud, a LAN-only address is out of reach. There are two routes. Tailscale is the main one. The Cloudflare Tunnel is a fallback that is used only if the owner decides to.
 
 #### Main route: Tailscale
 
-The owner's Unraid host is already on their tailnet, and Grok Bot is already connected to it through Grok Bot's **Connect Tailscale** integration. The owner's phone keeps its current access to Mate on port `4000`. Grok Bot gets less:
+The owner's Unraid host is already on their tailnet, and Grok Bot is already connected to it through Grok Bot's **Connect Tailscale** integration. Everything runs on Tailscale's free plan. The owner's phone keeps its current access to Mate on port `4000`.
 
 1. `tailscale serve` on the Unraid host publishes only the `/mcp` path over HTTPS on port 443 and forwards it to Mate on `127.0.0.1:4000`, for example `tailscale serve --bg --https=443 --set-path=/mcp http://127.0.0.1:4000/mcp`. No other Mate path is served on 443. Tailscale issues a publicly trusted certificate for the host's MagicDNS name, so Grok Bot needs no private certificate authority.
-2. A tailnet access rule lets the Grok Bot device reach only the Unraid host on `tcp:443`. Tailscale's default policy allows every device to reach every other device on every port, which would give Grok Bot the Mate web UI on `4000`, the Unraid admin page, and the rest of the tailnet. Grants only add access and never deny it, so Grok Bot must be excluded from the owner's broad rule, not just given a narrow rule of its own. A host alias does not do that: the device stays user-owned and keeps the broad member rule. Use one of two identities, whichever the owner's plan supports:
-
-   - **Posture attribute (Premium or Enterprise plan).** Tailscale gives Grok Bot's device the custom posture attribute `custom:grokbot`. The broad rule requires that the attribute is not set, and the narrow rule requires that it is true:
-
-     ```json
-     {
-       "postures": {
-         "posture:grokbot": ["custom:grokbot == true"],
-         "posture:human": ["custom:grokbot NOT SET"]
-       },
-       "tagOwners": { "tag:unraid": ["autogroup:admin"] },
-       "grants": [
-         { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"], "srcPosture": ["posture:human"] },
-         { "src": ["autogroup:member"], "dst": ["tag:unraid"], "ip": ["tcp:443"], "srcPosture": ["posture:grokbot"] }
-       ]
-     }
-     ```
-
-   - **Tag (other plans).** Tag Grok Bot's device `tag:grokbot`. A tagged device is no longer user-owned, so `autogroup:member` no longer covers it:
-
-     ```json
-     {
-       "tagOwners": { "tag:grokbot": ["autogroup:admin"], "tag:unraid": ["autogroup:admin"] },
-       "grants": [
-         { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
-         { "src": ["tag:grokbot"], "dst": ["tag:unraid"], "ip": ["tcp:443"] }
-       ]
-     }
-     ```
-
-   Merge the chosen rules into the owner's exported policy, never replace it. Tailscale's posture docs say a device without an attribute fails every condition on it, which seems to contradict `NOT SET` matching such a device. So apply the posture version only after PR 01b shows the phone keeps its access. The policy is edited in Tailscale's web console, which does not depend on tailnet access, so a mistake there cannot lock the owner out. PR 01b passes when Grok Bot reaches `https://<unraid>/mcp`, is refused on `4000`, on other paths, and on every other host, and the phone still reaches Mate on `4000`.
+2. The tailnet policy stays as it is. Grok Bot can already reach the Unraid host, and the owner accepts that, including Mate's web UI on port `4000`. Agents are expected to use `/mcp`, where scopes, confirmations, and the audit log apply. A request on port `4000` bypasses all of them.
 3. The Grok Bot connector is a "Remote HTTPS" connector pointing at the host's full MagicDNS name, for example `https://unraid.tail1234.ts.net/mcp`, with the bearer token in a custom header. Grok Bot cannot reach the tailnet by short name, by Tailscale IP, or by `localhost`.
 4. Grok Bot asks the owner to approve adding a server on a private network. If the connector cannot reach the host, check that "Bot computers can reach" is on in Grok Bot's Tailscale integration.
 
@@ -362,7 +333,7 @@ Target `mcp` and use `feature/<pr-number>-<short-name>`. Land PR 01 before the o
 | PR and branch | Depends on | Work and acceptance |
 | --- | --- | --- |
 | **01** `feature/01-mcp-foundation` | Baseline | Agent-run. Inventory with symbol owners, the tool catalog, `config.toml` schema and both switches, errors and outcomes, fakes and fixtures, `mcp/requirements.txt`, the MCP CI workflow, and the docs checker. Disabled-by-default entry point, Host and Origin checks, rate limits, token command, audit log, and `mate_list_vehicles`. Strict VIN resolver, proven with a cloud schedule read against a fake cloud while the browser is on another car. Keep the standard launch path working. |
-| **01b** Owner-run, no branch | 01 | The owner applies the Tailscale route and the tailnet policy, enables Actions on the fork, connects Grok Bot, and runs `mcp/scripts/probe-grok.md`: discovery, a demo read, the 35-tool listing, the largest result Grok Bot accepts, an embedded file, a dummy secret from Grok Bot's vault, and an elicitation prompt, including whether the bot can answer it alone. PRs 02–06 do not wait for 01b. A 01b result that changes the catalog or the size bound goes to the coordinator before PRs 02–05 merge. |
+| **01b** Owner-run, no branch | 01 | The owner runs `tailscale serve` for `/mcp`, enables Actions on the fork, connects Grok Bot, and runs `mcp/scripts/probe-grok.md`: discovery, a demo read, the 35-tool listing, the largest result Grok Bot accepts, an embedded file, a dummy secret from Grok Bot's vault, and an elicitation prompt, including whether the bot can answer it alone. PRs 02–06 do not wait for 01b. A 01b result that changes the catalog or the size bound goes to the coordinator before PRs 02–05 merge. |
 
 ### Phase 1. Read-only parity
 
@@ -418,7 +389,7 @@ Every acceptance check in the phase plans is agent-run unless it says owner-run.
 
 ### Unraid deployment
 
-Ship an example configuration for the existing `/data` mount, the MCP state under `/data/mcp/`, the Tailscale Serve configuration that publishes only `/mcp`, the example tailnet access policy, and a disabled example `cloudflared` configuration for the fallback route. Keep tokens out of the image and repository. The two switches are `enabled` and `control_enabled` in `config.toml`, defined in PR 01. With control off, `control` and `admin` tools return `forbidden` and reads and edits keep working. Saved vehicle schedules and Ready rules keep running when either switch is off or an agent token is revoked. Agents can list them at any time and remove them once control is on again.
+Ship an example configuration for the existing `/data` mount, the MCP state under `/data/mcp/`, the Tailscale Serve configuration that publishes only `/mcp`, and a disabled example `cloudflared` configuration for the fallback route. Keep tokens out of the image and repository. The two switches are `enabled` and `control_enabled` in `config.toml`, defined in PR 01. With control off, `control` and `admin` tools return `forbidden` and reads and edits keep working. Saved vehicle schedules and Ready rules keep running when either switch is off or an agent token is revoked. Agents can list them at any time and remove them once control is on again.
 
 Before deploying a new image, take a backup of `/data` and record the running image digest. Pin the fork image by digest in Unraid and turn off automatic updates for the container. Start with a read-only token, confirm the private route and vehicle targeting, then issue tokens with `edit` and `control`. To roll back, start the previous digest. If an upstream schema migration ran, restore the matching backup first.
 

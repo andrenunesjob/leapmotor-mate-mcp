@@ -37,7 +37,7 @@ All checks are agent-run.
 
 Follow `mcp/scripts/probe-grok.md` from PR 01, on the release candidate image with demo data.
 
-- [ ] Export the current tailnet policy. Apply the [Tailscale route](../DEVELOPMENT-SPEC.md#main-route-tailscale): `tailscale serve` publishing only `/mcp`, and the access rule limiting the Grok Bot device to `unraid:443`. Use the `custom:grokbot` posture attribute if the plan has it, otherwise the tag. Record which one was used. If the Tailscale route cannot work, stop and decide on the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel).
+- [ ] Set up the [Tailscale route](../DEVELOPMENT-SPEC.md#main-route-tailscale) on the free plan: `tailscale serve` publishing `/mcp` on 443. Leave the tailnet policy as it is. If the Tailscale route cannot work, stop and decide on the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel).
 - [ ] Enable GitHub Actions on the fork, and turn off the inherited release, image publishing, and add-on sync workflows.
 - [ ] Create a token, add the "Remote HTTPS" connector in Grok Bot, and run discovery and `mate_list_vehicles`.
 - [ ] In probe mode, record how many of the 35 dummy tools Grok Bot lists and can call, and the largest result size it accepts.
@@ -50,7 +50,7 @@ Follow `mcp/scripts/probe-grok.md` from PR 01, on the release candidate image wi
 
 | Check | How | Pass condition |
 | --- | --- | --- |
-| Network | From the Grok Bot device and from the owner's phone | Grok Bot reaches `/mcp` and nothing else: not port `4000`, not another path on 443, not another tailnet host. The phone still reaches Mate on `4000`. A request from outside the tailnet fails. |
+| Network | From Grok Bot and from the owner's phone | Grok Bot reaches `https://<unraid MagicDNS name>/mcp`. Another path on 443 returns 404. The phone still reaches Mate on `4000`. A request from outside the tailnet fails. |
 | Client | Grok Bot against demo data | Discovery and `mate_list_vehicles` succeed. The record lists Grok Bot version, route, SDK pin, protocol revision, tool-count result, size bound, and elicitation result. |
 
 ## Exit gate

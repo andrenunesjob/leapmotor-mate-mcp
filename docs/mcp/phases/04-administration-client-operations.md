@@ -18,7 +18,7 @@ PR 12 closes the inventory and puts every remaining Mate operation within the ag
 
 ## PR 13. Unraid release candidate
 
-- [ ] Own the fork image and its own image name, the example Compose file, the example `config.toml`, the `tailscale serve` command and example tailnet policy, and the backup and rollback procedure. Write them in `mcp/README.md` together with the Grok Bot connector fields and token rotation.
+- [ ] Own the fork image and its own image name, the example Compose file, the example `config.toml`, the `tailscale serve` command, and the backup and rollback procedure. Write them in `mcp/README.md` together with the Grok Bot connector fields and token rotation.
 - [ ] Implement the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel) checks in MCP: with `route = "cloudflare"`, validate the `Cf-Access-Jwt-Assertion` signature against the team's published keys, issuer, audience, and expiry on every request. Ship an example `cloudflared` ingress file and document the Access application, WAF, and rate-limit rules. The fallback stays off by default.
 - [ ] Add `mcp/scripts/update-upstream.sh` as described in the [main spec](../DEVELOPMENT-SPEC.md#monthly-update), and test it against a local scratch repository with a clean merge and a seeded conflict.
 - [ ] Write `mcp/RELEASE-CHECKLIST.md`, the owner's steps after this PR merges: deploy the candidate, run the three journeys, rehearse `update-upstream.sh` once against a real upstream release, and test a rollback.
@@ -31,7 +31,7 @@ PR 12 closes the inventory and puts every remaining Mate operation within the ag
 | Cloudflare checks | Agent | With `route = "cloudflare"`, a request without the Access header, with an invalid or expired Access JWT, with a wrong audience, or with a wrong Host fails before any adapter runs. No test contacts Cloudflare. |
 | Update script | Agent | On a scratch repository, a clean release produces an `upstream/<tag>` branch with a merge commit, and a seeded conflict stops with the conflicting paths printed. |
 | Docker | Agent | The fork image and the untouched upstream image both start on disposable volumes with MCP off and on. A restore into a disposable environment runs with live providers blocked, so it cannot open a second Leapmotor session. |
-| Journeys | Owner | Grok Bot lists vehicles and reads status, queries a month of history, and runs a simulated command through its elicitation prompt. A missing token, a revoked token, a request from outside the tailnet, and a request to port `4000` all fail. |
+| Journeys | Owner | Grok Bot lists vehicles and reads status, queries a month of history, and runs a simulated command through its elicitation prompt. A missing token, a revoked token, and a request from outside the tailnet all fail. |
 | Update rehearsal | Owner | `update-upstream.sh` runs once against a real upstream release, and the result merges into `mcp` with CI green. |
 
 ## Exit gate
