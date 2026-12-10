@@ -532,6 +532,13 @@ class LeapmotorSession:
                     self._reset()
             return None
 
+    def read_verified_vin(self, vin, *, verify_membership, read):
+        """Use call-local read callbacks under the native lock, never the picker or `_api`."""
+        with self._lock:
+            if vin not in verify_membership():
+                return False, None
+            return True, read(vin)
+
     def get_climate_schedule(self) -> list | None:
         """Native climate schedule (cmd 171) — list of control dicts. Read-only, safe.
 
