@@ -19,7 +19,7 @@ PR 01 is agent-run and lands before any other PR starts. It gives every later PR
 - [ ] List only cars on the current account binding. Historical vehicle rows can survive logout, and the web session can reuse its last vehicle list. Record verified membership per account and replace it when a successful refresh omits a VIN. Keep cached reads available during outages for previously verified cars on the same account, with the last verification time. For a fresh cloud read, verify current membership under the session lock. A missing VIN returns `not_found` before any cloud call. [Vehicle storage](../../../web/db_reader.py) · [Cloud session](../../../web/command_client.py) · [Provider vehicle list](../../../poller/mate_api_runtime/api_v2_bridge.py)
 - [ ] Ship `mcp/tests/conftest.py`, which imports `tests/no_internet.py` first, a two-car demo fixture with a car from a previous account, and the fakes in `mcp/tests/fakes/`: a fake Leapmotor API client with scripted receipts (`confirmed`, `accepted`, `accepted_untracked`, `rejected`, no receipt, raise), a fake Home Assistant client, and a fake geocoder and charger locator. Add an MCP test client helper that calls tools through the real `/mcp` entry with a token, including a mode that answers elicitation requests.
 - [ ] Add `.github/workflows/mcp.yml` for pull requests to `mcp`, running `python -m pytest -q mcp/tests` and `python mcp/scripts/check_docs.py .`.
-- [ ] Write `mcp/scripts/probe-grok.md`, the owner's checklist for PR 01b, and a probe mode in config that registers 35 dummy tools with full schemas and one tool that returns a result of a requested size.
+- [ ] Write `mcp/scripts/probe-grok.md`, the owner's checklist for PR 01b, and a probe mode in config that registers 35 dummy tools with full schemas one tool that returns a result of a requested size, one that returns an embedded CSV, and one that takes a secret argument and returns only its length.
 
 ### Verification
 
@@ -37,11 +37,13 @@ All checks are agent-run.
 
 Follow `mcp/scripts/probe-grok.md` from PR 01, on the release candidate image with demo data.
 
-- [ ] Export the current tailnet policy. Apply the [Tailscale route](../DEVELOPMENT-SPEC.md#main-route-tailscale): `tailscale serve` publishing only `/mcp`, and the access rule limiting the Grok Bot device to `unraid:443`. Record whether the Grok Bot device can be tagged or needs a host alias. If the Tailscale route cannot work, stop and decide on the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel).
+- [ ] Export the current tailnet policy. Apply the [Tailscale route](../DEVELOPMENT-SPEC.md#main-route-tailscale): `tailscale serve` publishing only `/mcp`, and the access rule limiting the Grok Bot device to `unraid:443`. Use the `custom:grokbot` posture attribute if the plan has it, otherwise the tag. Record which one was used. If the Tailscale route cannot work, stop and decide on the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel).
 - [ ] Enable GitHub Actions on the fork, and turn off the inherited release, image publishing, and add-on sync workflows.
 - [ ] Create a token, add the "Remote HTTPS" connector in Grok Bot, and run discovery and `mate_list_vehicles`.
 - [ ] In probe mode, record how many of the 35 dummy tools Grok Bot lists and can call, and the largest result size it accepts.
 - [ ] Trigger a test elicitation. Record whether the prompt reaches the owner, and whether the bot can answer it alone, for example from a scheduled task.
+- [ ] Call the probe export tool and record whether Grok Bot hands the embedded CSV to the owner.
+- [ ] Store a dummy secret in Grok Bot's vault or a secure secret card and record whether Grok Bot can pass it to the probe's secret argument without the value appearing in the chat.
 - [ ] Give the results to the coordinator. If Grok Bot lists fewer than 35 tools or accepts less than 2 MB, the coordinator updates the catalog or the size bound in the spec before PRs 02–05 merge.
 
 ### Verification

@@ -81,8 +81,8 @@ The catalog is fixed at 35 tools so parallel PRs cannot pick different granulari
 | `mate_update_fuel` | `edit` | `add`, `edit`, `delete`, `confirm_detected`, `dismiss_detected`, `auto_note` | 07 |
 | `mate_update_maintenance` | `edit` | `log`, `unlog`, `add_event`, `delete_event`, `add_visit`, `set_tyre_prior_km`, `set_baseline` | 07 |
 | `mate_update_prices` | `edit` | `set_flat`, `set_mode`, `set_tou_bands`, `set_dynamic_sensor`, `set_custom_kwh_sensor`, `save_charging_place`, `set_home_default`, `set_auto_home` | 08 |
-| `mate_update_wallbox` | `edit` | `set_connection`, `set_entities`, `set_keywords`, `save_profile`, `load_profile`, `delete_profile`, `test_connection` | 08 |
-| `mate_update_settings` | `edit` | one value per Settings card; secret fields are write-only | 08 |
+| `mate_update_wallbox` | `edit`, `admin` for `set_connection` and `load_profile` | `set_connection`, `set_entities`, `set_keywords`, `save_profile`, `load_profile`, `delete_profile`, `test_connection` | 08 |
+| `mate_update_settings` | `edit`, `admin` for `integration_destination` | one value per Settings card, plus `integration_destination` for `ha_url`, `mqtt_broker` and its port, and `ntfy_server`; secret fields are write-only | 08 |
 | `mate_refresh_vehicle` | `read` | `refresh`, `boost` | 09 |
 | `mate_get_command_status` | `read` | none | 09 |
 | `mate_send_command` | `control` | every supported command, see [Vehicle behavior](#vehicle-behavior) | 10 |
@@ -93,7 +93,7 @@ The catalog is fixed at 35 tools so parallel PRs cannot pick different granulari
 | `mate_send_destination` | `control` | none | 11 |
 | `mate_set_wallbox_current` | `control` | none | 11 |
 | `mate_export` | `read` | `trips_csv`, `charges_csv`, `trip_gpx` | 12 |
-| `mate_admin` | `admin` | `account_link`, `logout`, `set_pin`, `set_web_password`, `backup`, `list_backups`, `restore`, `factory_reset`, `demo_mode`, `cloud_history_import`, `missed_charges`, `diagnostics`, `research_consent`, `research_logbook`, `research_bundle` | 12 |
+| `mate_admin` | `admin` | `account_link`, `logout`, `set_pin`, `set_web_password`, `backup`, `list_backups`, `restore`, `factory_reset`, `demo_mode`, `cloud_history_import`, `missed_charges`, `diagnostics`, `operation_status`, `research_consent`, `research_logbook`, `research_bundle` | 12 |
 
 Operation IDs are `<tool without the mate_ prefix>.<action>`, for example `send_command.unlock` or `update_charges.delete`. The inventory, the confirmation rules in `config.toml`, and the audit log all use these IDs. Fields that need `location` or `record_text` are removed from any result whose token lacks those scopes, whatever the tool's own scope.
 
@@ -176,19 +176,37 @@ Because Grok Bot calls from xAI's cloud, a LAN-only address is out of reach. The
 The owner's Unraid host is already on their tailnet, and Grok Bot is already connected to it through Grok Bot's **Connect Tailscale** integration. The owner's phone keeps its current access to Mate on port `4000`. Grok Bot gets less:
 
 1. `tailscale serve` on the Unraid host publishes only the `/mcp` path over HTTPS on port 443 and forwards it to Mate on `127.0.0.1:4000`, for example `tailscale serve --bg --https=443 --set-path=/mcp http://127.0.0.1:4000/mcp`. No other Mate path is served on 443. Tailscale issues a publicly trusted certificate for the host's MagicDNS name, so Grok Bot needs no private certificate authority.
-2. A tailnet access rule lets the Grok Bot device reach only the Unraid host on `tcp:443`. Tailscale's default policy allows every device to reach every other device on every port, which would give Grok Bot the Mate web UI on `4000`, the Unraid admin page, and the rest of the tailnet. Replace it with explicit rules that keep the owner's own devices' access and add one narrow rule for Grok Bot. Identify the Grok Bot device by a tag (for example `tag:grokbot`), or by a host alias for its address if Grok Bot's device cannot be tagged. PR 01b confirms which works. Example, using Tailscale grants:
+2. A tailnet access rule lets the Grok Bot device reach only the Unraid host on `tcp:443`. Tailscale's default policy allows every device to reach every other device on every port, which would give Grok Bot the Mate web UI on `4000`, the Unraid admin page, and the rest of the tailnet. Grants only add access and never deny it, so Grok Bot must be excluded from the owner's broad rule, not just given a narrow rule of its own. A host alias does not do that: the device stays user-owned and keeps the broad member rule. Use one of two identities, whichever the owner's plan supports:
 
-   ```json
-   {
-     "tagOwners": { "tag:grokbot": ["autogroup:admin"], "tag:unraid": ["autogroup:admin"] },
-     "grants": [
-       { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
-       { "src": ["tag:grokbot"], "dst": ["tag:unraid"], "ip": ["tcp:443"] }
-     ]
-   }
-   ```
+   - **Posture attribute (Premium or Enterprise plan).** Tailscale gives Grok Bot's device the custom posture attribute `custom:grokbot`. The broad rule requires that the attribute is not set, and the narrow rule requires that it is true:
 
-   The member rule above covers devices owned by a user and not devices that carry a tag, so the tagged Grok Bot device gets only the second rule. Check this against the owner's existing policy before applying it.
+     ```json
+     {
+       "postures": {
+         "posture:grokbot": ["custom:grokbot == true"],
+         "posture:human": ["custom:grokbot NOT SET"]
+       },
+       "tagOwners": { "tag:unraid": ["autogroup:admin"] },
+       "grants": [
+         { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"], "srcPosture": ["posture:human"] },
+         { "src": ["autogroup:member"], "dst": ["tag:unraid"], "ip": ["tcp:443"], "srcPosture": ["posture:grokbot"] }
+       ]
+     }
+     ```
+
+   - **Tag (other plans).** Tag Grok Bot's device `tag:grokbot`. A tagged device is no longer user-owned, so `autogroup:member` no longer covers it:
+
+     ```json
+     {
+       "tagOwners": { "tag:grokbot": ["autogroup:admin"], "tag:unraid": ["autogroup:admin"] },
+       "grants": [
+         { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+         { "src": ["tag:grokbot"], "dst": ["tag:unraid"], "ip": ["tcp:443"] }
+       ]
+     }
+     ```
+
+   Merge the chosen rules into the owner's exported policy, never replace it. Tailscale's posture docs say a device without an attribute fails every condition on it, which seems to contradict `NOT SET` matching such a device. So apply the posture version only after PR 01b shows the phone keeps its access. The policy is edited in Tailscale's web console, which does not depend on tailnet access, so a mistake there cannot lock the owner out. PR 01b passes when Grok Bot reaches `https://<unraid>/mcp`, is refused on `4000`, on other paths, and on every other host, and the phone still reaches Mate on `4000`.
 3. The Grok Bot connector is a "Remote HTTPS" connector pointing at the host's full MagicDNS name, for example `https://unraid.tail1234.ts.net/mcp`, with the bearer token in a custom header. Grok Bot cannot reach the tailnet by short name, by Tailscale IP, or by `localhost`.
 4. Grok Bot asks the owner to approve adding a server on a private network. If the connector cannot reach the host, check that "Bot computers can reach" is on in Grok Bot's Tailscale integration.
 
@@ -229,13 +247,15 @@ MCP applies `[limits]` on both routes. Each token gets `requests_per_minute`. Af
 
 Some operations need the owner's explicit yes before they run. The yes is given to the agent, never in Mate.
 
-When the client supports elicitation, as Grok Bot does, use it. During the tool call, MCP sends an `elicitation/create` confirm request with the one-line summary, the exact normalized values, and the target. The client shows the owner its own confirmation prompt. MCP runs the operation only on an accept, and returns `cancelled` on a decline, a dismiss, or a dropped connection. Grok Bot's documentation says it supports confirm-mode elicitation. It does not say whether the bot can answer the prompt without the owner, for example during a scheduled task. PR 01b tests this. Until it passes, treat elicitation as no stronger than the token flow.
+A confirmation covers the effect, not only the inputs. Before asking, MCP resolves what the operation would change: the action Mate would send, or the records a delete, merge, or import would touch, with a digest of those records as they are now. Both flows show the same preview. At execution, MCP resolves the effect again under the same lock that guards the write. If it differs from what the owner saw, nothing is written and MCP asks again with the new preview.
+
+When the client supports elicitation, as Grok Bot does, use it. During the tool call, MCP sends an `elicitation/create` confirm request with the one-line summary, the preview, and the target. MCP waits up to five minutes for an answer. The client shows the owner its own confirmation prompt. MCP runs the operation only on an accept, and returns `cancelled` on a decline, a dismiss, or a dropped connection. Grok Bot's documentation says it supports confirm-mode elicitation. It does not say whether the bot can answer the prompt without the owner, for example during a scheduled task. PR 01b tests this. Until it passes, treat elicitation as no stronger than the token flow.
 
 For a client without elicitation, use a two-call token instead:
 
-1. The agent calls the tool without a `confirmation_token`. MCP validates and normalizes the request, sends nothing, and returns `confirmation_required` with a one-line summary, the exact normalized values, the target, and a token that expires in five minutes.
+1. The agent calls the tool without a `confirmation_token`. MCP validates and normalizes the request, sends nothing, and returns `confirmation_required` with a one-line summary, the preview, the target, and a token that expires in five minutes.
 2. The agent shows the summary to the owner and waits for a yes.
-3. The agent calls the same tool again with the token. MCP checks that the token matches the same agent, target, and normalized values, then runs the operation. A changed value needs a new token. Each token works once.
+3. The agent calls the same tool again with the token. MCP checks that the token matches the same agent, target, normalized values, and effect digest, then runs the operation. A changed value or a changed effect returns `conflict` with a new preview and a new token. Each token works once: MCP marks it used in the same database transaction that checks it, so two calls racing with one token produce at most one write.
 
 The token flow makes the agent stop and show the exact action before running it, but Mate cannot verify that a person said yes. Under the token flow, the owner trusts the agent with any bearer token that has `control` or `admin`. A bearer token can be limited to elicitation only, so a client that loses elicitation support cannot fall back to the token flow.
 
@@ -243,12 +263,20 @@ Each operation's default rule lives in `catalog.py`, and the `[confirm]` table i
 
 | Confirmation | Operation IDs |
 | --- | --- |
-| Required | `send_command.unlock`, `send_command.open_trunk`, `send_command.unlock_charger`, `set_comfort.windows` when opening, `update_trips.merge`, `update_trips.delete`, `update_charges.merge`, `update_charges.delete`, `update_charges.import_csv`, `update_fuel.delete`, `update_maintenance.delete_event`, `update_wallbox.delete_profile`, and every `mate_admin` action except `backup`, `list_backups`, `diagnostics`, and `research_logbook` |
+| Required | `send_command.unlock`, `send_command.open_trunk`, `send_command.unlock_charger`, `set_comfort.windows` when opening, `update_schedules.ready_automation` when it opens windows, `update_settings.integration_destination`, `update_wallbox.set_connection`, `update_wallbox.load_profile`, `update_trips.merge`, `update_trips.delete`, `update_charges.merge`, `update_charges.delete`, `update_charges.import_csv`, `update_fuel.delete`, `update_maintenance.delete_event`, `update_wallbox.delete_profile`, and every `mate_admin` action except `backup`, `list_backups`, `diagnostics`, `operation_status`, and `research_logbook` |
 | Not required | Every other operation, including climate, seats, steering wheel and mirror heat, lock, closing windows and trunk, sunshade, find car, battery preheat, charge limit, schedules, Prepare car, destinations, wallbox current, record and settings edits |
+
+Confirmation follows the effect, not the tool. A rule, schedule, or Prepare car entry that will later carry out an operation that needs confirmation needs the same confirmation when it is saved, because nothing asks when it fires. At the baseline this applies to Ready automation with `windows_pct` above zero (`poller/ready_automation.py` opens the windows when Ready turns on).
+
+Changing where Mate sends data needs `admin` and confirmation. Mate keeps the saved credential when only the address changes and tests the connection at once, so a new Home Assistant URL or MQTT broker would receive the saved token, or the car's data, immediately. This covers `ha_url`, `mqtt_broker` and its port, `ntfy_server`, and loading a wallbox profile, which can replace the URL and token together. The preview names the new host and says which saved credential will be sent to it.
 
 ### Secrets through the agent
 
-Agents can set the Leapmotor account, the operation PIN, integration secrets, and the Mate web password, so the owner never needs Mate's UI. Secret fields are write-only. Tools report whether a secret is configured and never return its value. A secret given to a cloud-hosted agent passes through that agent's provider, so the owner chooses which agent gets `admin`.
+Agents can set the Leapmotor account, the operation PIN, integration secrets, and the Mate web password, so the owner never needs Mate's UI. Secret fields are write-only. Tools report whether a secret is configured and never return its value.
+
+A secret arrives as a tool argument. In Grok Bot that means the owner types it in the chat, and it passes through xAI and the model. Grok Bot's vault and secure forms keep values from the model, but its documentation covers only browser sign-in and checkout, not arguments to a custom MCP tool. PR 01b tests this with a dummy secret. If it works, that becomes the documented path. If not, the chat path stands, and the owner decides which agent gets `admin`. No Mate page collects secrets, because that would need a route other than `/mcp`.
+
+The confirmation preview for a secret names the field and says `value hidden`, and never shows the value or its length. The token binds a digest of the value, so a different value needs a new confirmation.
 
 ### Audit log
 
@@ -309,10 +337,11 @@ Honor upstream BEV/REEV, model, account, beta, demo, and provider gates. [Vehicl
 ### Domain details
 
 - **Trip metadata and merging.** Omission preserves a field. An explicit null clears it. A Boolean `false` stores One-Pedal off. Validate the existing drive-mode and classification enums and the 200-character limit on purpose and business partner. Apply patches to the owned trip, including the parent of a merged trip. MCP trip merge stays local. Cloud energy conversion is a separate operation. [Trip form and CSV](../../web/main.py) · [Trip metadata storage](../../web/db_reader.py)
-- **Pricing.** Rates and bands apply when a charge is first priced. Confirmed costs stay frozen. A per-charge correction uses the existing correction rules. Turning on Auto Home can price pending wallbox-measured charges immediately. The tool returns how many charges it priced and the total.
+- **Pricing.** Rates and bands apply when a charge is first priced. Confirmed costs stay frozen, with one baseline exception that MCP keeps. When Auto Home or the default Home price prices a pending piece of a merged charge, Mate's cascade in `update_charge_type` reprices the group's other pieces too, including confirmed ones. MCP calls the same functions, so the result lists every charge whose cost changed, with the old and new cost. A per-charge correction uses the existing correction rules. Turning on Auto Home can price pending wallbox-measured charges immediately. The tool returns how many charges it priced and the total.
 - **CSV import.** Use Mate's parser and matching rules. The CSV text is a tool argument, capped at 1 MB. `import_csv` with `dry_run: true` returns the preview (rows to add, odometers to update, unchanged, rejected) and changes nothing. Without `dry_run`, the same preview is the confirmation summary. Reject rows that match two existing charges equally, or that compete to update the same charge. Commit the valid rows together. [CSV parser](../../web/charge_import.py) · [Charge imports and matching](../../web/db_reader.py)
-- **Exports.** `mate_export` returns the file inside the tool result as an embedded resource (`text/csv` or `application/gpx+xml`). There are no download links, so no path other than `/mcp` is ever served. A result larger than the bound PR 01b measures for Grok Bot (2 MB until then) returns `invalid_argument` and asks for a shorter date range.
-- **Backups.** `mate_admin.backup` writes a gzip database backup to `MATE_MCP_DIR/backups/` on the server and returns its name, size, and time. `list_backups` lists them, and `restore` takes a name from that list. The backup holds Mate's encrypted credentials, so it never leaves the server through MCP. Keep the newest 10 and delete older ones.
+- **Exports.** `mate_export` returns the file inside the tool result as an embedded resource (`text/csv` or `application/gpx+xml`). There are no download links, so no path other than `/mcp` is ever served. A result larger than the bound PR 01b measures for Grok Bot (2 MB until then) returns `invalid_argument` and asks for a shorter date range. PR 01b checks that Grok Bot can hand an embedded file to the owner. If it cannot, `mate_export` returns the same text as plain text content, under the same bound.
+- **Backups.** `mate_admin.backup` writes a gzip database backup to `MATE_MCP_DIR/backups/` on the server and returns its name, size, and time. `list_backups` lists them, and `restore` takes a name from that list. The backup holds Mate's encrypted credentials, so it never leaves the server through MCP. Keep the newest 10 and delete older ones. There is no upload: to restore a file made elsewhere, the owner copies it into `MATE_MCP_DIR/backups/` on the Unraid share.
+- **Restart operations.** `restore` and `factory_reset` restart Mate through exit code 42, and Mate's poller performs the factory wipe on its next start. MCP records the operation in `mcp.db` and returns `done` with `restart: true`, the operation ID, and `check_after_seconds`. It sends the result before the restart starts. Afterwards, `mate_admin.operation_status` returns `pending`, `complete`, or `failed`. A reset is complete when `factory_reset_pending` is `0` again and setup is incomplete. A restore is complete when Mate serves the restored database and its migrations have run. Both operations delete every pending confirmation and every verified account-membership record, and keep bearer tokens and the audit log. After a reset, `mate_list_vehicles` returns no cars until `account_link` runs.
 - **Cloud-history import.** Use the poller's time zone for the preview and the run, and hand the run to the existing history worker. [History worker](../../poller/mate_api_runtime/history_worker.py)
 - **Events.** Return an observation group and common timestamp for changes from the same reading. Keep trip, charge, and command rows separate. Support group, kind, text, and date filters under the scopes. [Events release notes](../releases/v5.10.5.md)
 
@@ -333,7 +362,7 @@ Target `mcp` and use `feature/<pr-number>-<short-name>`. Land PR 01 before the o
 | PR and branch | Depends on | Work and acceptance |
 | --- | --- | --- |
 | **01** `feature/01-mcp-foundation` | Baseline | Agent-run. Inventory with symbol owners, the tool catalog, `config.toml` schema and both switches, errors and outcomes, fakes and fixtures, `mcp/requirements.txt`, the MCP CI workflow, and the docs checker. Disabled-by-default entry point, Host and Origin checks, rate limits, token command, audit log, and `mate_list_vehicles`. Strict VIN resolver, proven with a cloud schedule read against a fake cloud while the browser is on another car. Keep the standard launch path working. |
-| **01b** Owner-run, no branch | 01 | The owner applies the Tailscale route and the tailnet policy, enables Actions on the fork, connects Grok Bot, and runs `mcp/scripts/probe-grok.md`: discovery, a demo read, the 35-tool listing, the largest result Grok Bot accepts, and an elicitation prompt, including whether the bot can answer it alone. PRs 02–06 do not wait for 01b. A 01b result that changes the catalog or the size bound goes to the coordinator before PRs 02–05 merge. |
+| **01b** Owner-run, no branch | 01 | The owner applies the Tailscale route and the tailnet policy, enables Actions on the fork, connects Grok Bot, and runs `mcp/scripts/probe-grok.md`: discovery, a demo read, the 35-tool listing, the largest result Grok Bot accepts, an embedded file, a dummy secret from Grok Bot's vault, and an elicitation prompt, including whether the bot can answer it alone. PRs 02–06 do not wait for 01b. A 01b result that changes the catalog or the size bound goes to the coordinator before PRs 02–05 merge. |
 
 ### Phase 1. Read-only parity
 

@@ -77,7 +77,7 @@ defined_block = spec.split("### Tool catalog", 1)[1].split("## Access and confir
 defined = set(re.findall(r"`([\w.]+)`", defined_block)) | set(re.findall(r"^(\w+) =", defined_block, re.M))
 defined |= {"agent_id", "request_id", "vehicle_id", "as_of", "next_cursor", "confirmation_token",
             "dry_run", "retry_in", "isError", "readOnlyHint", "destructiveHint", "openWorldHint",
-            "structuredContent", "outputSchema", "MATE_MCP_DIR"}
+            "structuredContent", "outputSchema", "MATE_MCP_DIR", "check_after_seconds"}
 skip = re.compile(r"^(mate_|mcp|tag:|autogroup|CF-|Cf-|feature/|upstream/|tcp:|https?:)")
 roots = " ".join(str(repo / d) for d in ("web", "poller", "tests", "run.sh", "Dockerfile"))
 symbols = set()
