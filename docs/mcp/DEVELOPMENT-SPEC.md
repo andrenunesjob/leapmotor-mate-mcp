@@ -81,15 +81,44 @@ Use shared Mate operations with an explicit vehicle or instance target. Browser 
 
 Start with MCP disabled. Validate Host and any supplied Origin against exact allowlists. Keep port `4000` off any network an agent can reach directly. Keep Mate's standalone web password set so direct browser routes stay protected. The owner does not need to use it. [Current Compose networking](../../docker-compose.yml) · [Mate web security](../../web/security.py)
 
-Because Grok Bot calls from xAI's cloud, a LAN-only address is out of reach. Use Grok Bot's **Connect Tailscale** route:
+Because Grok Bot calls from xAI's cloud, a LAN-only address is out of reach. There are two routes. Tailscale is the main one. The Cloudflare Tunnel is a fallback that is used only if the owner decides to.
 
-1. The Unraid host joins the owner's tailnet.
-2. `tailscale serve` publishes only the `/mcp` path over HTTPS on the host's full MagicDNS name (for example `https://unraid.tail1234.ts.net/mcp`) and forwards it to Mate on `127.0.0.1:4000`. The rest of Mate stays off the tailnet. Tailscale issues a publicly trusted certificate, so Grok Bot does not need a private certificate authority.
-3. In Grok Bot's Integrations, the owner connects Tailscale, allows their Grok Bot device to join, and turns on "Bot computers can reach".
-4. A tailnet access rule lets the Grok Bot device reach only the Unraid host on port 443.
-5. The connector uses the full MagicDNS name. Grok Bot cannot reach the tailnet by short name or Tailscale IP.
+#### Main route: Tailscale
 
-Grok Bot asks the owner to approve adding a server on a private network. The tailnet needs a Tailscale plan that supports custom node attributes. PR 01 checks that the owner's plan qualifies. If it does not, the fallback is a public HTTPS hostname that accepts `/mcp` only from Grok Bot's published egress IPs, with the bearer token. That fallback exposes the endpoint to the internet, so the owner decides on it explicitly.
+The owner's Unraid host is already on their tailnet, and Grok Bot is already connected to it through Grok Bot's **Connect Tailscale** integration. The owner's phone keeps its current access to Mate on port `4000`. Grok Bot gets less:
+
+1. `tailscale serve` on the Unraid host publishes only the `/mcp` path over HTTPS on port 443 and forwards it to Mate on `127.0.0.1:4000`, for example `tailscale serve --bg --https=443 --set-path=/mcp http://127.0.0.1:4000/mcp`. No other Mate path is served on 443. Tailscale issues a publicly trusted certificate for the host's MagicDNS name, so Grok Bot needs no private certificate authority.
+2. A tailnet access rule lets the Grok Bot device reach only the Unraid host on `tcp:443`. Tailscale's default policy allows every device to reach every other device on every port, which would give Grok Bot the Mate web UI on `4000`, the Unraid admin page, and the rest of the tailnet. Replace it with explicit rules that keep the owner's own devices' access and add one narrow rule for Grok Bot. Identify the Grok Bot device by a tag (for example `tag:grokbot`), or by a host alias for its address if Grok Bot's device cannot be tagged. PR 01 confirms which works. Example, using Tailscale grants:
+
+   ```json
+   {
+     "tagOwners": { "tag:grokbot": ["autogroup:admin"], "tag:unraid": ["autogroup:admin"] },
+     "grants": [
+       { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
+       { "src": ["tag:grokbot"], "dst": ["tag:unraid"], "ip": ["tcp:443"] }
+     ]
+   }
+   ```
+
+   The member rule above covers devices owned by a user and not devices that carry a tag, so the tagged Grok Bot device gets only the second rule. Check this against the owner's existing policy before applying it.
+3. The Grok Bot connector is a "Remote HTTPS" connector pointing at the host's full MagicDNS name, for example `https://unraid.tail1234.ts.net/mcp`, with the bearer token in a custom header. Grok Bot cannot reach the tailnet by short name, by Tailscale IP, or by `localhost`.
+4. Grok Bot asks the owner to approve adding a server on a private network. If the connector cannot reach the host, check that "Bot computers can reach" is on in Grok Bot's Tailscale integration.
+
+Mate's Host allowlist contains only the MagicDNS name. Tailnet traffic is already encrypted by WireGuard. HTTPS is still used because the connector type expects it and Tailscale provides the certificate.
+
+#### Fallback route: Cloudflare Tunnel
+
+Use this only if the Tailscale route cannot work and the owner chooses it. It puts the endpoint on the internet and lets Cloudflare see decrypted traffic, including the bearer token, vehicle location, and trip data. Apply every layer below:
+
+1. **Tunnel scope.** `cloudflared` runs on the Unraid host with no inbound port open. Its ingress rules forward only the exact path `/mcp` on one dedicated hostname to `127.0.0.1:4000`. Every other path and hostname returns 404 from the tunnel and never reaches Mate.
+2. **Cloudflare Access.** Put the hostname behind a Cloudflare Access application with a service-token policy only. Grok Bot sends `CF-Access-Client-Id` and `CF-Access-Client-Secret` as custom connector headers, alongside the bearer token. Mate validates the `Cf-Access-Jwt-Assertion` header's signature, issuer, audience, and expiry on every MCP request, so a request that bypasses Access fails at Mate as well.
+3. **Source IPs.** A Cloudflare WAF rule allows the hostname only from Grok Bot's published egress IPs and blocks everything else. Recheck the list during each monthly update.
+4. **Rate limits.** A Cloudflare rate-limiting rule on the hostname, and MCP's own per-token limits. Repeated authentication failures block the source temporarily.
+5. **Tokens.** The bearer token for this route has an expiry and is rotated at least every 90 days. Give it the elicitation-only setting, so a confirmation always needs the owner's tap in Grok Bot. Consider leaving `admin` off this token.
+6. **Mate checks.** Host and Origin allowlists contain only the tunnel hostname. MCP refuses requests that arrive without the Access header when the fallback route is configured.
+7. **Logging.** Audit every failed authentication with the source IP and time, and keep Cloudflare's Access logs.
+
+The Tailscale route and the Cloudflare route are never enabled at the same time.
 
 Authenticate every MCP request, including tool discovery, with a bearer token. Give each agent deployment its own token. Store only token digests. Provision tokens with a command run in the container (`docker exec … python -m mate_mcp.tokens create --agent <name> --scopes …`), which prints the secret once. The same command lists, rotates, and revokes tokens. Tokens never appear in tool inputs, outputs, errors, or logs. Pass no agent token to Mate's cloud or any other service.
 
@@ -258,7 +287,7 @@ PR 01 records the MCP protocol revision the pinned SDK advertises and the transp
 
 ### Unraid deployment
 
-Ship an example configuration for the existing `/data` mount, the MCP state under `/data/mcp/`, and the Tailscale Serve configuration that publishes only `/mcp`. Keep tokens out of the image and repository. Add two switches: MCP on or off, and control on or off. With control off, `control` and `admin` tools return `forbidden` and reads and edits keep working. Saved vehicle schedules and Ready rules keep running when either switch is off or an agent token is revoked. Agents can list and remove them through MCP.
+Ship an example configuration for the existing `/data` mount, the MCP state under `/data/mcp/`, the Tailscale Serve configuration that publishes only `/mcp`, the example tailnet access policy, and a disabled example `cloudflared` configuration for the fallback route. Keep tokens out of the image and repository. Add two switches: MCP on or off, and control on or off. With control off, `control` and `admin` tools return `forbidden` and reads and edits keep working. Saved vehicle schedules and Ready rules keep running when either switch is off or an agent token is revoked. Agents can list and remove them through MCP.
 
 Before deploying a new image, take a backup of `/data` and record the running image digest. Pin the fork image by digest in Unraid and turn off automatic updates for the container. Start with a read-only token, confirm the private route and vehicle targeting, then issue tokens with `edit` and `control`. To roll back, start the previous digest. If an upstream schema migration ran, restore the matching backup first.
 
