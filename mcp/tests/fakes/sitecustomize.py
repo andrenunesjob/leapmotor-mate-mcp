@@ -30,11 +30,22 @@ if root:
     except Exception:
         print("offline fixture could not install the DNS guard", file=sys.stderr, flush=True)
         os._exit(78)
-    sys.path.pop(0)
     print(f"fixture-ready pid={os.getpid()}", file=sys.stderr, flush=True)
 
     script = Path(sys.argv[0])
     controls = os.environ.get("MATE_TEST_PROCESS_CONTROLS")
+    if os.environ.get("MATE_TEST_IMAGE_FIXTURES") == "1":
+        role = Path(os.environ.get("PYTHONPATH", "").split(os.pathsep, 1)[0]).name
+        if role in {"web", "poller"} and script.name not in {"seed_demo.py", "-c"}:
+            try:
+                from providers import install_image_providers
+                install_image_providers(role, Path(controls))
+            except Exception as error:
+                print(f"offline {role} fixture could not install: {error}", file=sys.stderr, flush=True)
+                os._exit(78)
+            print(f"fixture-providers role={role} pid={os.getpid()}", file=sys.stderr, flush=True)
+    sys.path.remove(root)
+
     if controls and script.name == "main.py" and script.parent.name == "poller":
         def stop_poller():
             path = Path(controls) / "poller-exit"

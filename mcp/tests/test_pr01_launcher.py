@@ -1,9 +1,11 @@
+import json
 import os
 import re
 import runpy
 import signal
 import site
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -106,7 +108,8 @@ def test_supervisor_reaps_web_after_one_sdk_cleanup(mode, child_fixture, tmp_pat
            "CERT_DIR": str(tmp_path / "certs"), "DATA_CERT_DIR": str(tmp_path / "certs"),
            "WEB_PORT": str(port), "MATE_DESKTOP": "1", "MATE_MCP_DIR": str(mcp_dir),
            "MATE_TEST_FIXTURE_ROOT": str(ROOT / "tests"), "MATE_TEST_PROCESS_CONTROLS": str(tmp_path),
-           "PYTHONUNBUFFERED": "1"}
+           "MATE_TEST_IMAGE_FIXTURES": "1", "MATE_TEST_HA_INGRESS": "1", "SUPERVISOR_TOKEN": "offline-fixture",
+           "FORWARDED_ALLOW_IPS": "127.0.0.2", "PYTHONUNBUFFERED": "1"}
     if demo:
         env["MATE_DEMO"] = "1"
     preflight = subprocess.run([sys.executable, "-c", "pass"], env=env, capture_output=True, timeout=5, text=True)
@@ -120,11 +123,21 @@ def test_supervisor_reaps_web_after_one_sdk_cleanup(mode, child_fixture, tmp_pat
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5, trust_env=False) as client:
                 assert client.get("/healthz").status_code == 200
                 if mode == "browser-relaunch":
+                    runpy.run_path(str(ROOT / "mcp/scripts/image-check-companion.py"))["ingress"](port)
                     assert client.post("/api/demo/enable", headers={"Origin": str(client.base_url).rstrip("/")}).json() == {
                         "ok": True, "restarting": True,
                     }
                     _wait(lambda: log_path.read_text().count("Application startup complete.") == 2)
                     assert client.get("/api/demo/status").json() == {"demo": True}
+                    with sqlite3.connect(f"file:{tmp_path / 'demo.db'}?mode=ro", uri=True) as db:
+                        trip_id, = db.execute("SELECT id FROM trips WHERE vehicle_id=1 ORDER BY id DESC LIMIT 1").fetchone()
+                        note = "Synthetic image check"
+                        assert client.post(f"/api/trips/{trip_id}/note", data={"note": note}).status_code == 200
+                        assert db.execute("SELECT note FROM trips WHERE id=?", (trip_id,)).fetchone() == (note,)
+                    command = client.post("/api/command/find_car", headers={"Accept": "application/json"})
+                    assert command.json() == {"ok": True, "status": "done"}
+                    provider_events = (tmp_path / "provider-events.jsonl").read_text()
+                    assert '"home_assistant"' in provider_events and '"unexpected_cloud"' not in provider_events
                     evidence = log_path.read_text()
                     assert "status=42" in evidence and "MCP SDK cleanup completed" not in evidence
                     child.send_signal(signal.SIGTERM)
@@ -156,7 +169,7 @@ def test_supervisor_reaps_web_after_one_sdk_cleanup(mode, child_fixture, tmp_pat
                 elapsed = time.monotonic() - started
                 assert elapsed < 12
                 old_web = re.search(r"web started pid=(\d+)", evidence)[1]
-                assert f"fixture-ready pid={old_web}" in evidence
+                assert f"fixture-providers role=web pid={old_web}" in evidence
                 assert evidence.index("MCP SDK cleanup completed") < evidence.index(f"web reaped pid={old_web} status=0")
                 assert "nongraceful" not in evidence
                 if mode == "poller-relaunch":
@@ -180,3 +193,44 @@ def test_standard_dependency_set_refuses_fork_entry_without_sdk():
     process = subprocess.run(command, env=env, cwd=ROOT, capture_output=True, timeout=5, text=True)
     assert process.returncode == 3
     assert "requires the pinned MCP SDK" in process.stderr
+
+
+def test_offline_image_fixture_feeds_real_poller_and_ready_follows_vin(child_fixture, tmp_path):
+    db = tmp_path / "mate.db"
+    events = tmp_path / "provider-events.jsonl"
+    log_path = tmp_path / "poller.log"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "DB_PATH": str(db),
+           "CERT_DIR": str(tmp_path / "certs"), "DATA_CERT_DIR": str(tmp_path / "certs"),
+           "MATE_TEST_FIXTURE_ROOT": str(ROOT / "tests"), "MATE_TEST_PROCESS_CONTROLS": str(tmp_path),
+           "MATE_TEST_IMAGE_FIXTURES": "1", "LEAPMOTOR_USER": "synthetic",
+           "PYTHONUNBUFFERED": "1", "PYTHONPATH": str(ROOT / "poller")}
+    with log_path.open("w") as log:
+        child = subprocess.Popen([sys.executable, str(ROOT / "poller/main.py")], env=env, stdout=log,
+                                 stderr=subprocess.STDOUT)
+        try:
+            def rows():
+                try:
+                    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+                        return conn.execute("SELECT v.vin, count(*) FROM vehicles v JOIN positions p "
+                                            "ON p.vehicle_id=v.id GROUP BY v.vin ORDER BY v.vin").fetchall()
+                except sqlite3.OperationalError:
+                    return []
+
+            _wait(lambda: len(rows()) == 2 or child.poll() is not None)
+            assert child.poll() is None, log_path.read_text()
+            assert f"fixture-providers role=poller pid={child.pid}" in log_path.read_text()
+            assert [vin for vin, _ in rows()] == ["MCPFIXTURE0000001", "MCPFIXTURE0000002"]
+            with sqlite3.connect(db) as conn:
+                conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)",
+                             ("ready_automation_mcpfixture0000002", '{"enabled":true,"ac_preset":"cool"}'))
+            (tmp_path / "ready-on").touch()
+            _wait(lambda: events.exists() and '"prepare_car"' in events.read_text())
+            _wait(lambda: len(current := rows()) == 2 and all(count >= 3 for _, count in current))
+            calls = [json.loads(line) for line in events.read_text().splitlines()]
+            assert [(event, vin) for _, event, vin in calls if event == "prepare_car"] == [
+                ("prepare_car", "MCPFIXTURE0000002")]
+            assert all(event != "unexpected_cloud" for _, event, _ in calls)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(10)

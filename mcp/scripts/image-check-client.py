@@ -34,6 +34,23 @@ def events(reply):
             yield json.loads(line[6:])
 
 
+def denied(headers):
+    def calls():
+        path = Path("/data/provider-events.jsonl")
+        return path.read_bytes() if path.exists() else b""
+
+    before = calls()
+    for changes, status in [({"Authorization": "Bearer unknown-fixture"}, 401),
+                            ({"Host": "other.invalid"}, 403),
+                            ({"Origin": "http://other.invalid"}, 403)]:
+        with rpc({**headers, **changes}, "tools/call", {"name": "mate_list_vehicles"}) as reply:
+            assert reply.status == status, (reply.status, status)
+    with rpc({k: v for k, v in headers.items() if k != "Authorization"}, "tools/call",
+             {"name": "mate_list_vehicles"}) as reply:
+        assert reply.status == 401
+    assert calls() == before
+
+
 def probe(mode):
     if mode == "browser":
         with response("/healthz") as health, response("/") as page:
@@ -45,11 +62,19 @@ def probe(mode):
         return
     from mcp.types import LATEST_PROTOCOL_VERSION
 
-    secret = Path("/data/test-bearer").read_text().strip()
+    secret_file = "revoked-bearer" if mode == "revoked" else "test-bearer"
+    secret = (Path("/data") / secret_file).read_text().strip()
     headers = {"Authorization": f"Bearer {secret}", "Accept": "application/json, text/event-stream",
                "Content-Type": "application/json"}
     with response("/mcp") as missing:
         assert missing.status == 401
+    if mode == "revoked":
+        with rpc(headers, "tools/call", {"name": "mate_list_vehicles"}) as reply:
+            assert reply.status == 401
+        return
+    if mode == "denied":
+        denied(headers)
+        return
     with rpc(headers, "initialize", {"protocolVersion": LATEST_PROTOCOL_VERSION, "capabilities": {},
                                       "clientInfo": {"name": "fixture", "version": "1"}}) as initialized:
         assert initialized.status == 200
@@ -63,6 +88,7 @@ def probe(mode):
             assert get.status == 200
             Path("/data/get-open").touch()
             assert not list(events(get))
+            Path("/data/get-closed").touch()
         return
     with rpc(headers, "tools/list") as discovery:
         assert [x["name"] for x in next(events(discovery))["result"]["tools"]] == ["mate_list_vehicles"]

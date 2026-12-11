@@ -171,3 +171,74 @@ def test_native_command_client_uses_one_attempt_for_ambiguous_receipts(monkeypat
     assert session._execute_inner(lambda provider, vin: provider.invoke(vin))[0] is False
     assert receipt_result(api.last_new_command_receipt) == {"outcome": "refused", "code": 40}
     assert api.vins == ["FIXTURE_ONLY"] * 3
+
+
+@pytest.mark.parametrize("reason,reading", [("driving", {"gear": "D", "speed_kmh": 25}), ("cooldown", {})])
+def test_native_browser_stops_before_dispatch_and_projects_not_sent(monkeypatch, reason, reading):
+    import time
+    import main
+    from fastapi.testclient import TestClient
+    from mate_mcp.results import not_sent
+
+    calls = []
+    monkeypatch.setenv("MATE_DEMO", "1")
+    monkeypatch.setattr(main.db_reader, "get_vehicle", lambda: ({"vin": "FIXTURE_ONLY", "car_type": "B10"}, {}))
+    monkeypatch.setitem(main._COMMANDS, "lock", lambda: calls.append("called"))
+    monkeypatch.setattr(main.db_reader, "get_latest_status", lambda: reading)
+    monkeypatch.setattr(main, "_last_command_at", time.time() if reason == "cooldown" else 0)
+    with TestClient(main.app, base_url="http://localhost") as browser:
+        response = browser.post("/api/command/lock", headers={"Accept": "application/json"})
+    assert response.status_code == 200 and not calls
+    native = response.json()
+    assert native["ok"] is False
+    if reason == "driving":
+        assert native["blocked"] and "retry_in" not in native
+        assert not_sent(reason) == {"outcome": "not_sent", "reason": "driving"}
+    else:
+        assert native["cooldown"] and native["retry_in"] > 0
+        assert not_sent(reason, retry_in=native["retry_in"]) == {
+            "outcome": "not_sent", "reason": "cooldown", "retry_in": native["retry_in"]}
+
+
+def test_native_pin_gate_clears_the_previous_pin_and_does_not_dispatch(monkeypatch):
+    import command_client
+    import db_reader
+    from fakes.providers import CloudReceipts
+    from mate_mcp.results import not_sent
+
+    api = CloudReceipts("confirmed")
+    api.operation_password = "old-fixture-pin"
+    session = command_client.LeapmotorSession()
+    session._api = api
+    monkeypatch.setattr(session, "_connect", lambda: None)
+    monkeypatch.setattr(session, "_target", lambda: SimpleNamespace(vin="FIXTURE_ONLY", car_type="B10"))
+    monkeypatch.setattr(db_reader, "get_operate_pin", lambda vin: "")
+    ok, detail = session._execute_inner(lambda provider, vin: provider.invoke(vin))
+    assert not ok and detail.startswith("No operation PIN for ")
+    assert not api.operation_password and not api.vins
+    assert not_sent("no_pin") == {"outcome": "not_sent", "reason": "no_pin"}
+
+
+def test_native_provider_unavailable_operating_state_stops_before_wire(monkeypatch):
+    from threading import Lock
+
+    import command_client
+    from api_v2_bridge import NewAPIClient
+    from leapmotor_cloud.mate_compat import Vehicle
+    from mate_mcp.results import not_sent
+
+    vehicle = Vehicle.from_dict({"vin": "FIXTURE_ONLY", "carType": "B10", "rightList": [120], "abilities": [11]}, False)
+    sent = []
+    api = SimpleNamespace(_mutex=Lock(), get_vehicle_list=lambda: [vehicle],
+                          _get_vehicle_raw_status=lambda _: {"data": {"signal": {"1319": 0, "1258": 0}}},
+                          login=lambda: sent.append("login"), _wire=lambda *a, **k: sent.append("wire"))
+    session = command_client.LeapmotorSession()
+    session._api = api
+    monkeypatch.setattr(session, "_connect", lambda: None)
+    monkeypatch.setattr(session, "_target", lambda: vehicle)
+    monkeypatch.setattr(session, "_use_pin_of", lambda _: True)
+    ok, detail = session._execute_inner(lambda provider, vin: NewAPIClient._remote_control_raw(
+        provider, vin=vin, cmd_id="120", cmd_content='{"value":"true"}', action_label="synthetic"))
+    assert not ok and detail.startswith("Command not sent: ")
+    assert not sent and api.last_new_command_receipt is None
+    assert not_sent("contract") == {"outcome": "not_sent", "reason": "contract"}
