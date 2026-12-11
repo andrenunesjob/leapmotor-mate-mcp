@@ -101,3 +101,45 @@ def test_native_receipt_projection(body, expected):
     receipt = interpret(Response(status=200, body=body))
     assert isinstance(_answer(receipt), str)
     assert receipt_result(receipt)["outcome"] == expected
+
+
+@pytest.mark.parametrize("car_said,expected", [(1, "confirmed"), (0, "accepted_unconfirmed")])
+def test_native_bridge_readback_projects_the_car_word(car_said, expected):
+    import threading
+
+    import mate_api  # noqa: F401
+    from api_v2_bridge import NewAPIClient
+    from leapmotor_cloud.b10_commands import CommandReceipt
+    from mate_mcp.results import receipt_result
+
+    requests = []
+
+    def reply(*args, **kwargs):
+        requests.append((args, kwargs))
+        return {"data": car_said}, None
+
+    fake = SimpleNamespace(_mutex=threading.Lock(), login=lambda: None, _wire=reply)
+    receipt = NewAPIClient._the_cars_word(fake, {"appRegion": "synthetic"},
+                                         CommandReceipt("accepted", "fixture", timeout_seconds=1), "fixture")
+    assert len(requests) == 1
+    assert receipt_result(receipt) == {"outcome": expected}
+
+
+def test_native_command_client_uses_one_attempt_for_ambiguous_receipts(monkeypatch):
+    import command_client
+    from fakes.providers import CloudReceipts
+    from mate_mcp.results import receipt_result
+
+    api = CloudReceipts(None, RuntimeError("synthetic ambiguous delivery"), "rejected")
+    session = command_client.LeapmotorSession()
+    session._api = api
+    monkeypatch.setattr(session, "_connect", lambda: None)
+    monkeypatch.setattr(session, "_target", lambda: SimpleNamespace(vin="FIXTURE_ONLY"))
+    monkeypatch.setattr(session, "_use_pin_of", lambda _: True)
+    assert session._execute_inner(lambda provider, vin: provider.invoke(vin))[0] is False
+    assert receipt_result(api.last_new_command_receipt) == {"outcome": "unknown"}
+    assert session._execute_inner(lambda provider, vin: provider.invoke(vin))[0] is False
+    assert receipt_result(api.last_new_command_receipt) == {"outcome": "unknown"}
+    assert session._execute_inner(lambda provider, vin: provider.invoke(vin))[0] is False
+    assert receipt_result(api.last_new_command_receipt) == {"outcome": "refused", "code": 40}
+    assert api.vins == ["FIXTURE_ONLY"] * 3

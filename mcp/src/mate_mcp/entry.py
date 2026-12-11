@@ -329,6 +329,8 @@ class ForkApp:
 
         scope["mate_mcp.session"] = session
         scope["mate_mcp.exchange"] = exchange
+        # SDK stream handling has no use for the bearer after admission.
+        scope["headers"] = [(k, v) for k, v in scope["headers"] if k.lower() != b"authorization"]
         sdk_id = None
         status = None
         handshake_accepted = False

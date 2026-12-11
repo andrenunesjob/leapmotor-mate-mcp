@@ -131,3 +131,26 @@ def test_demo_probe_elicitation_uses_a_reserved_slot_at_quota(loopback):
         assert _next_event(lines)["result"]["structuredContent"] == {"outcome": "done"}
         assert client.post("/mcp", json=answer, headers=headers).status_code == 400
     assert not reached.is_set()
+
+
+def test_probe_output_formats_and_reload(loopback, caplog):
+    client, config, _, _, secret, reached, _, _, _, _ = loopback
+    config.write_text('enabled=true\nprobe=true\nallowed_hosts=["127.0.0.1"]\n')
+    headers = _handshake(client, secret)
+
+    def call(name, arguments=None):
+        return _result(_post(client, headers, "tools/call", params={"name": name, "arguments": arguments or {}}))
+
+    assert call("probe_dummy_01")["structuredContent"] == {"text": "probe"}
+    assert call("probe_size", {"size": 17})["structuredContent"] == {"text": "x" * 17}
+    synthetic = "disposable-probe-fixture"
+    projected = call("probe_secret", {"secret": synthetic})
+    assert projected["structuredContent"] == {"length": len(synthetic)}
+    assert synthetic not in json.dumps(projected) and synthetic not in caplog.text
+    exported = call("probe_export")
+    assert exported["content"][0]["resource"]["mimeType"] == "text/csv"
+    assert exported["content"][0]["resource"]["text"] == "model,value\nsynthetic,1\n"
+    config.write_text('enabled=true\nprobe=false\nallowed_hosts=["127.0.0.1"]\n')
+    assert [tool["name"] for tool in _result(_post(client, headers, "tools/list"))["tools"]] == ["mate_list_vehicles"]
+    assert call("probe_size", {"size": 17})["structuredContent"] == {"code": "not_found"}
+    assert not reached.is_set()

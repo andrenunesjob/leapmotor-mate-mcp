@@ -1,7 +1,7 @@
 import ipaddress
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from starlette.datastructures import Headers
@@ -79,7 +79,7 @@ def source_address(config: Config, headers: Headers, peer) -> str | None:
 @dataclass(frozen=True)
 class Credential:
     principal: Principal
-    digest: bytes
+    digest: bytes = field(repr=False)
 
 
 def request_credential(store, config: Config, headers: Headers, peer) -> Credential | None:
