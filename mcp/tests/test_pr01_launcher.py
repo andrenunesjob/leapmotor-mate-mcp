@@ -9,6 +9,9 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -145,6 +148,14 @@ def test_supervisor_reaps_web_after_one_sdk_cleanup(mode, child_fixture, tmp_pat
                     assert child.wait(10) == 0
                     assert log_path.read_text().count("MCP SDK cleanup completed") == 1
                     return
+                bearer_dir = tmp_path / "bearers"
+                bearer_dir.mkdir(mode=0o700)
+                bearer = bearer_dir / "test-bearer"
+                bearer.touch(mode=0o600)
+                bearer.write_text(secret)
+                probe = runpy.run_path(str(ROOT / "mcp/scripts/image-check-client.py"))["probe"]
+                probe.__globals__["base"] = f"http://127.0.0.1:{port}"
+                probe("demo" if demo else "waiting-setup", data=tmp_path, bearer_dir=bearer_dir)
                 headers = _handshake(client, secret)
                 with client.stream("GET", "/mcp", headers=headers) as stream:
                     assert stream.status_code == 200
@@ -211,6 +222,29 @@ def test_offline_image_mount_preflight_requires_writable_data_and_private_bearer
     public.chmod(0o755)
     with pytest.raises(RuntimeError, match="private fixture directory"):
         probe("mount-check", data=data, bearer_dir=public)
+
+
+@pytest.mark.parametrize(("status", "content_type", "wire", "diagnostic"), [
+    (409, "text/plain", b"fixture-private", "expected HTTP 200, got 409"),
+    (429, "text/plain", b"fixture-private", "expected HTTP 200, got 429"),
+    (200, "application/json", b'{"private":"fixture-private"}', "expected text/event-stream"),
+    (200, "text/event-stream", b": fixture-private\n\n", "no result event"),
+    (200, "text/event-stream", b"data: fixture-private\n\n", "invalid event JSON"),
+    (200, "text/event-stream", b'data: {"jsonrpc":"2.0","id":9,"result":{"private":"fixture-private"}}\n\n',
+     "unexpected result event"),
+    (200, "text/event-stream", b'data: {"jsonrpc":"2.0","id":3,"error":{"message":"fixture-private"}}\n\n',
+     "unexpected result event"),
+])
+def test_offline_image_client_reports_bad_rpc_replies_without_payload(status, content_type, wire, diagnostic):
+    client = runpy.run_path(str(ROOT / "mcp/scripts/image-check-client.py"))
+    reply = BytesIO(wire)
+    reply.status = status
+    reply.headers = Message()
+    reply.headers["Content-Type"] = content_type
+    reply.headers["MCP-Session-Id"] = "fixture-private"
+    with pytest.raises(RuntimeError, match=f"tools/call: {diagnostic}") as raised:
+        client["rpc_result"](reply, "tools/call", id=3)
+    assert "fixture-private" not in "".join(traceback.format_exception(raised.value))
 
 
 def test_offline_image_client_distinguishes_allowed_and_denied_provider_calls(
