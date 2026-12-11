@@ -66,7 +66,7 @@ class Supervisor:
                 except subprocess.TimeoutExpired:
                     log(f"nongraceful reap failed role={name} pid={child.pid}")
                     continue
-            if name == "web" and name in signalled and code != 0:
+            if name == "web" and (code == NONGRACEFUL or (name in signalled and code != 0)):
                 clean = False
             log(f"{name} reaped pid={child.pid} status={exit_status(code)}")
         self.children.clear()

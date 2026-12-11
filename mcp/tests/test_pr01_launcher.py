@@ -1,5 +1,6 @@
 import os
 import re
+import runpy
 import signal
 import site
 import socket
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -15,6 +17,54 @@ from test_pr01_transport import _handshake
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+@pytest.mark.parametrize("failure", ["already-exited", "cleanup-failed", "reap-timeout"])
+def test_supervisor_reports_non_graceful_web_exit_without_relaunch(failure, stopping, monkeypatch, tmp_path):
+    launcher = runpy.run_path(str(ROOT / "mcp/supervisor.py"))
+    supervisor = launcher["Supervisor"]()
+    web = Mock(pid=101)
+    poller = Mock(pid=102)
+    poller.poll.return_value = poller.wait.return_value = 42
+    web.poll.return_value = 70 if failure == "already-exited" else None
+    if failure == "reap-timeout":
+        web.wait.side_effect = [subprocess.TimeoutExpired("web", 12), -signal.SIGKILL]
+    else:
+        web.wait.return_value = 70
+
+    cycles = 0
+
+    def cycle(_):
+        nonlocal cycles
+        cycles += 1
+        assert cycles == 1, "web was relaunched after nongraceful exit"
+        supervisor.children.update(poller=poller, web=web)
+        if stopping:
+            supervisor.stop()
+        return supervisor.wait_first()[1]
+
+    monkeypatch.setattr(supervisor, "cycle", cycle)
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "mate.db"))
+    assert supervisor.run() == 70
+    assert not supervisor.children
+    assert web.terminate.called == (failure != "already-exited")
+    assert web.kill.called == (failure == "reap-timeout")
+
+
+def test_supervisor_preserves_first_web_exit_status(monkeypatch):
+    launcher = runpy.run_path(str(ROOT / "mcp/supervisor.py"))
+    supervisor = launcher["Supervisor"]()
+    web = Mock(pid=101)
+    web.poll.return_value = web.wait.return_value = 3
+
+    def cycle(_):
+        supervisor.children["web"] = web
+        return supervisor.wait_first()[1]
+
+    monkeypatch.setattr(supervisor, "cycle", cycle)
+    assert supervisor.run() == 3
+    web.terminate.assert_not_called()
 
 
 @pytest.fixture(scope="module")

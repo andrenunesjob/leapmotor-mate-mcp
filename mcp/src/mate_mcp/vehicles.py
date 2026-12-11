@@ -8,6 +8,7 @@ import command_client
 import db_reader
 import demo
 from api_v2_bridge import LeapmotorApiError
+from leapmotor_cloud.transport import TransportError
 
 from .native_proof import Proof, ProofRejected, ReadOnlyBridge, current_proof
 from .results import Error, ToolError
@@ -79,9 +80,7 @@ class Vehicles:
         reader = None
         try:
             if target is None:
-                # No VIN is ever selected in the membership-only case. Share the same
-                # lock as strict reads so an older response cannot replace a newer list.
-                command_client._session.read_verified_vin(None, verify_membership=membership, read=lambda _: None)
+                command_client._session.refresh_membership(membership)
                 recheck()
                 return None
             self._current_row(target)
@@ -96,7 +95,7 @@ class Vehicles:
             return schedule
         except ProofRejected:
             raise ToolError(Error.NOT_READY) from None
-        except (OSError, LeapmotorApiError, ValueError, KeyError, TypeError):
+        except (OSError, TransportError, LeapmotorApiError, ValueError, KeyError, TypeError):
             recheck()
             raise ToolError(Error.INTEGRATION_UNAVAILABLE) from None
 
@@ -107,14 +106,15 @@ class Vehicles:
 
     def _members(self, binding):
         with self.store.connect() as db:
-            verified = db.execute("SELECT verified_at FROM membership_refresh WHERE binding = ?", (binding,)).fetchone()
-            if verified is None:
-                raise ToolError(Error.NOT_READY)
             rows = db.execute("""
-                SELECT vehicle_ids.vin, public_id FROM vehicle_membership
-                JOIN vehicle_ids USING (binding, vin) WHERE binding = ?
+                SELECT refresh.verified_at, ids.vin, ids.public_id FROM membership_refresh AS refresh
+                LEFT JOIN vehicle_membership AS members ON members.binding = refresh.binding
+                LEFT JOIN vehicle_ids AS ids ON ids.binding = members.binding AND ids.vin = members.vin
+                WHERE refresh.binding = ?
             """, (binding,)).fetchall()
-        return verified[0], {row["vin"]: row["public_id"] for row in rows}
+        if not rows:
+            raise ToolError(Error.NOT_READY)
+        return rows[0]["verified_at"], {row["vin"]: row["public_id"] for row in rows if row["vin"] is not None}
 
     def list(self):
         local = db_reader.get_vehicles()

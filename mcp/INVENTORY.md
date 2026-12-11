@@ -49,6 +49,7 @@ Sources below are relative to `web/main.py` unless named otherwise. Within a gro
 
 | Symbol | Exclusive change owner | Contract |
 | --- | --- | --- |
+| `web/command_client.py:LeapmotorSession.refresh_membership` | 01 | Runs the membership-only callback under the native session lock, without selecting a car. |
 | `web/command_client.py:LeapmotorSession.read_verified_vin` | 01 | Holds the existing native session lock across authoritative membership and a call-local read with the exact VIN. Never calls `_target` or mutates `_api`. |
 | `run.sh`: fork dispatch immediately after `DEMO_ACTIVE` derivation | 01 | Select the fork supervisor only for the fork image; preserve upstream setup, flags, and unchanged standard launch/supervision. |
 | `web/main.py:run_command`; `web/command_client.py:LeapmotorSession.execute`, `_execute_inner` | 09 | Shared cooldown, explicit target and call-local outcome/readback. PR 01 does not change command dispatch. |
