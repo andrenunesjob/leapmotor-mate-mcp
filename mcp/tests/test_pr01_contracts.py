@@ -10,21 +10,49 @@ import pytest
 def test_catalog_matches_the_spec_in_both_directions():
     from mate_mcp.catalog import CATALOG, OPERATIONS
 
-    spec = Path(__file__).resolve().parents[2] / "docs/mcp/DEVELOPMENT-SPEC.md"
+    spec = (Path(__file__).resolve().parents[2] / "docs/mcp/DEVELOPMENT-SPEC.md").read_text()
     expected = {}
+    scopes = {}
     for name, scope, actions, owner in re.findall(
         r"^\| `(?P<name>mate_\w+)` \| (.+?) \| (.+?) \| (\d\d) \|$",
-        spec.read_text(), re.M,
+        spec, re.M,
     ):
         actions = re.sub(r"\([^)]*\)", "", actions.split(";", 1)[0])
-        expected[name] = (scope.split(",", 1)[0].strip("`"), tuple(re.findall(r"`(\w+)`", actions)), owner)
+        base, _, overrides = scope.partition(", ")
+        default = base.strip("`")
+        override_scope, _, action_names = overrides.partition(" for ")
+        scoped_actions = re.findall(r"`(\w+)`", action_names)
+        operation_actions = tuple(re.findall(r"`(\w+)`", actions))
+        expected[name] = (default, operation_actions, owner)
+        for action in operation_actions or (None,):
+            key = name.removeprefix("mate_") + (f".{action}" if action else "")
+            scopes[key] = (name, action, override_scope.strip("`") if action in scoped_actions else default)
     assert len(expected) == 35
     assert {tool.name: (tool.scope, tool.actions, tool.owner) for tool in CATALOG.values()} == expected
     assert [t.name for t in CATALOG.values() if t.implemented] == ["mate_list_vehicles"]
-    assert len(OPERATIONS) == sum(max(1, len(t.actions)) for t in CATALOG.values())
-    assert OPERATIONS["update_settings.integration_destination"].scope == "admin"
-    assert OPERATIONS["update_wallbox.set_connection"].confirmation
-    assert not OPERATIONS["admin.diagnostics"].confirmation
+    assert {key: (op.tool.name, op.action, op.scope) for key, op in OPERATIONS.items()} == scopes
+    required = re.search(r"^\| Required \| (.*) \|$", spec, re.M)[1]
+    named, exemptions = required.split("and every `mate_admin` action except ")
+    expected_confirmed = set(re.findall(r"`([\w.]+)`", named))
+    expected_confirmed.update(f"admin.{action}" for action in expected["mate_admin"][1]
+                              if action not in re.findall(r"`(\w+)`", exemptions))
+    assert {key for key, op in OPERATIONS.items() if op.confirmation} == expected_confirmed
+
+    destructive = {
+        "update_trips", "update_charges", "update_fuel", "update_maintenance", "update_prices",
+        "update_wallbox", "update_settings", "update_schedules", "admin",
+    }
+    calls_provider = {
+        "list_vehicles", "get_vehicle", "get_statistics", "get_report", "get_schedules", "get_navigation",
+        "get_wallbox", "update_trips", "update_charges", "update_prices", "update_wallbox", "update_settings",
+        "refresh_vehicle", "send_command", "set_climate", "set_comfort", "update_schedules", "prepare_car",
+        "send_destination", "set_wallbox_current", "admin",
+    }
+    for name in expected:
+        tool = CATALOG[name]
+        assert tool.read_only == name.startswith(("mate_get_", "mate_list_")), name
+        assert tool.destructive == (name.removeprefix("mate_") in destructive), name
+        assert tool.open_world == (name.removeprefix("mate_") in calls_provider), name
 
 
 @pytest.mark.parametrize("receipt,expected", [

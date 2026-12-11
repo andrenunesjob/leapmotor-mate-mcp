@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
@@ -10,11 +11,13 @@ from starlette.testclient import TestClient
 
 @pytest.fixture
 def transport(tmp_path, monkeypatch):
+    from mate_mcp import entry
     from mate_mcp.entry import ForkApp
     from mate_mcp.store import Store
     from mate_mcp.tokens import create_token
 
     monkeypatch.delenv("MATE_DEMO", raising=False)
+    monkeypatch.setattr(entry, "time", SimpleNamespace(monotonic=lambda: 10.0))
     store = Store(tmp_path)
     token_id, secret = create_token(store, "synthetic", {"read"})
     calls = []
@@ -62,17 +65,43 @@ def _handshake(client, secret):
 
 
 def test_exact_route_and_policy_reload(transport):
+    from jsonschema import Draft202012Validator, FormatChecker
+
     client, config, _, secret, calls, _ = transport
     assert client.post("/mcp").status_code == 404
-    assert client.post("/mcp/?q=1").text == "browser"
+    for path in ("/mcp/?q=1", "/mcp-side", "/%6dcp"):
+        assert client.post(path).text == "browser"
     assert client.get("/healthz").text == "browser"
-    config.write_text('enabled=true\nallowed_hosts=["mate.test"]\n')
-    assert client.post("/mcp", headers={"Authorization": f"Bearer {secret}", "Origin": "https://else.test"}).status_code == 403
+    for text in ('enabled=false\nallowed_hosts=["mate.test"]\n', 'enabled="bad-config-fixture"\n'):
+        config.write_text(text)
+        assert client.post("/mcp").status_code == 404
+        assert client.get("/healthz").text == "browser"
+    enabled = 'enabled=true\nallowed_hosts=["mate.test"]\n'
+    config.write_text(enabled)
     headers = _handshake(client, secret)
-    assert [t["name"] for t in _result(_post(client, headers, "tools/list"))["tools"]] == ["mate_list_vehicles"]
+    assert _post(client, {**headers, "Origin": "https://else.test"}, "tools/list").status_code == 403
+    assert _post(client, {**headers, "Host": "else.test"}, "tools/list").status_code == 403
+    tools = _result(_post(client, {**headers, "Origin": "https://mate.test"}, "tools/list"))["tools"]
+    assert [t["name"] for t in tools] == ["mate_list_vehicles"]
+    tool, = tools
+    assert tool["annotations"] == {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
+    assert tool["inputSchema"] == {"type": "object", "properties": {}, "additionalProperties": False}
+    Draft202012Validator.check_schema(tool["outputSchema"])
     reply = _result(_post(client, headers, "tools/call", params={"name": "mate_list_vehicles", "arguments": {}}))
     assert not reply.get("isError", False) and reply["structuredContent"]["vehicles"][0]["model"] == "C10"
+    Draft202012Validator(tool["outputSchema"], format_checker=FormatChecker()).validate(reply["structuredContent"])
+    assert reply["content"] == [{"type": "text", "text": json.dumps(reply["structuredContent"])}]
     assert calls == ["list"]
+    config.write_text('enabled=true\nallowed_hosts=["new.mate.test"]\n')
+    assert _post(client, headers, "tools/list").status_code == 403
+    assert _post(client, {**headers, "Host": "new.mate.test"}, "tools/list").status_code == 200
+    config.write_text('enabled=true\nallowed_hosts=["new.mate.test"]\n[limits]\nrequests_per_minute=2\n')
+    assert _post(client, {**headers, "Host": "new.mate.test"}, "tools/list").status_code == 429
+    for text in ('enabled="bad-config-fixture"\n', 'enabled=false\nallowed_hosts=["mate.test"]\n',
+                 enabled + 'route="cloudflare"\n[cloudflare]\nteam_domain="team.cloudflareaccess.com"\naudience="test"\n'):
+        config.write_text(text)
+        assert _post(client, headers, "tools/list").status_code == 404
+        assert client.get("/healthz").text == "browser"
     config.unlink()
     assert _post(client, headers, "tools/list").status_code == 404
 
@@ -85,6 +114,7 @@ def test_transport_rechecks_token_scope_input_and_policy_before_adapter(transpor
     assert client.post("/mcp").status_code == 401
     headers = _handshake(client, secret)
     response = _post(client, headers, "tools/call", params={"name": "mate_list_vehicles", "arguments": {"unexpected": True}})
+    assert _result(response)["isError"] is True
     assert _result(response)["structuredContent"] == {"code": "invalid_argument"}
     response = _post(client, headers, "tools/call", params={"name": "mate_get_vehicle"})
     assert _result(response)["structuredContent"] == {"code": "not_found"}
@@ -100,3 +130,54 @@ def test_transport_rechecks_token_scope_input_and_policy_before_adapter(transpor
     assert calls == []
     with store.connect() as db:
         assert db.execute("SELECT count(*) FROM audit WHERE outcome='unauthorized'").fetchone()[0] == 4
+
+
+def test_tokens_sharing_one_direct_peer_have_independent_budgets(transport):
+    from mate_mcp.tokens import create_token
+
+    client, config, _, secret, calls, store = transport
+    config.write_text('enabled=true\nallowed_hosts=["mate.test"]\n[limits]\nrequests_per_minute=3\n')
+    _, other = create_token(store, "second", {"read"})
+    first, second = _handshake(client, secret), _handshake(client, other)
+    request = {"name": "mate_list_vehicles"}
+    assert _result(_post(client, first, "tools/call", params=request))["structuredContent"]["vehicles"]
+    capped = _post(client, first, "tools/call", params=request).json()["result"]
+    assert capped["isError"] and capped["structuredContent"]["code"] == "rate_limited"
+    assert 1 <= capped["structuredContent"]["retry_in"] <= 60
+    assert calls == ["list"]
+    assert _result(_post(client, second, "tools/call", params=request))["structuredContent"]["vehicles"]
+    assert calls == ["list", "list"]
+
+
+def test_hooks_run_in_order_use_the_direct_peer_policy_and_short_circuit(tmp_path):
+    from mate_mcp.entry import ForkApp
+    from mate_mcp.store import Store
+    from mate_mcp.tokens import create_token
+
+    calls = []
+
+    def hook(name):
+        def verify(config, headers, source):
+            calls.append((name, config.route, source))
+            return headers.get("X-Fixture-Deny") != name
+        return verify
+
+    config = tmp_path / "config.toml"
+    enabled = 'enabled=true\nallowed_hosts=["mate.test"]\n'
+    config.write_text(enabled)
+    _, secret = create_token(Store(tmp_path), "synthetic", {"read"})
+    app = ForkApp(Starlette(), tmp_path, auth_hooks=(hook("first"), hook("middle"), hook("last")),
+                  list_vehicles=lambda: pytest.fail("hook-denied call reached adapter"))
+    with TestClient(app, base_url="http://mate.test", client=("127.0.0.1", 39400)) as client:
+        assert client.get("/mcp", headers={"Host": "other.test"}).status_code == 403
+        assert calls == []
+        headers = _handshake(client, secret)
+        calls.clear()
+        request = {"name": "mate_list_vehicles"}
+        denial = {**headers, "X-Forwarded-For": "192.0.2.7", "X-Fixture-Deny": "middle"}
+        assert _post(client, denial, "tools/call", params=request).status_code == 403
+        assert calls == [("first", "tailscale", "127.0.0.1"), ("middle", "tailscale", "127.0.0.1")]
+        calls.clear()
+        config.write_text(enabled + 'trusted_proxies=["127.0.0.1"]\n')
+        assert _post(client, denial, "tools/call", params=request).status_code == 403
+        assert calls == [("first", "tailscale", "192.0.2.7"), ("middle", "tailscale", "192.0.2.7")]
