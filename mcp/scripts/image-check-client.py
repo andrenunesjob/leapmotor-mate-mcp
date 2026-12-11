@@ -2,6 +2,9 @@
 import json
 import sys
 from pathlib import Path
+from secrets import token_urlsafe
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -53,7 +56,7 @@ def provider_policy(headers, data):
     assert memberships() == ["membership"]
 
     no_auth = {k: v for k, v in headers.items() if k != "Authorization"}
-    cases = [({**headers, "Authorization": "Bearer unknown-fixture"}, 401),
+    cases = [({**headers, "Authorization": f"Bearer {token_urlsafe(32)}"}, 401),
              ({**headers, "Host": "other.invalid"}, 403),
              ({**headers, "Origin": "http://other.invalid"}, 403),
              (no_auth, 401)]
@@ -64,7 +67,15 @@ def provider_policy(headers, data):
     print("offline MCP provider policy: one allowed membership read, zero additional denied calls")
 
 
-def probe(mode, *, data=Path("/data")):
+def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
+    if mode == "mount-check":
+        # Exercise the mounted directory under the same identity as the image CMD.
+        with NamedTemporaryFile(prefix=".mount-check-", dir=data) as writable:
+            writable.write(b"fixture")
+        if not bearer_dir.is_dir() or S_IMODE(bearer_dir.stat().st_mode) != 0o700:
+            raise RuntimeError("expected a private fixture directory (mode 0700)")
+        list(bearer_dir.iterdir())
+        return
     if mode == "browser":
         with response("/healthz") as health, response("/") as page:
             assert health.status == page.status == 200
@@ -76,7 +87,10 @@ def probe(mode, *, data=Path("/data")):
     from mcp.types import LATEST_PROTOCOL_VERSION
 
     secret_file = "revoked-bearer" if mode == "revoked" else "test-bearer"
-    secret = (data / secret_file).read_text().strip()
+    bearer = bearer_dir / secret_file
+    if S_IMODE(bearer.stat().st_mode) != 0o600:
+        raise RuntimeError("expected a private fixture bearer (mode 0600)")
+    secret = bearer.read_text().strip()
     headers = {"Authorization": f"Bearer {secret}", "Accept": "application/json, text/event-stream",
                "Content-Type": "application/json"}
     with response("/mcp") as missing:

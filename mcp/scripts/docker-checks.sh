@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
 scratch=$(mktemp -d)
+fixture_user="$(id -u):$(id -g)"
 containers=()
 name="mate-pr01-$$"
 base="${name}-base:local"
@@ -35,19 +36,25 @@ start() {
   local target=$1 image=$2 data=$3
   shift 3
   mkdir -p "$data"
+  mkdir -p -m 700 "${data}-bearers"
+  # Match the bind mount owner without widening permissions or adding capabilities.
+  # Only the app and its exec clients see the separate read-only bearer mount.
+  local -a mounts=(--network none --user "$fixture_user" --security-opt no-new-privileges --cap-drop ALL
+    -v "$root/mcp/scripts/image-check-client.py:/fixture/client.py:ro"
+    -v "$data:/data" -v "${data}-bearers:/fixture/bearers:ro")
+  docker run --rm "${mounts[@]}" --entrypoint python "$image" /fixture/client.py mount-check
   containers+=("$target")
-  docker run -d --name "$target" --network none --stop-timeout "$stop_grace" \
-    --security-opt no-new-privileges --cap-drop ALL \
+  docker run -d --name "$target" --stop-timeout "$stop_grace" "${mounts[@]}" \
     -e MATE_TEST_FIXTURE_ROOT=/fixture -e MATE_TEST_PROCESS_CONTROLS=/data -e MATE_TEST_IMAGE_FIXTURES=1 \
     -v "$root/mcp/tests/fakes/sitecustomize.py:/usr/local/lib/python3.12/site-packages/sitecustomize.py:ro" \
     -v "$root/tests/no_internet.py:/fixture/no_internet.py:ro" \
     -v "$root/mcp/tests/fakes/providers.py:/fixture/providers.py:ro" \
-    -v "$root/mcp/scripts/image-check-client.py:/fixture/client.py:ro" \
-    -v "$data:/data" "$@" "$image" >/dev/null
+    "$@" "$image" >/dev/null
   test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$target")" = none
 }
 
-client() { docker exec "$1" python /fixture/client.py "$2"; }
+in_app() { docker exec --user "$fixture_user" "$@"; }
+client() { in_app "$1" python /fixture/client.py "$2"; }
 
 offline() {
   local target=$1 data=$2 helper="$1-companion-${#containers[@]}"
@@ -85,14 +92,14 @@ configure() {
   local target=$1 data=$2
   mkdir -p "$data/mcp"
   printf 'enabled = true\nallowed_hosts = ["127.0.0.1"]\n' > "$data/mcp/config.toml"
-  (umask 077; docker exec "$target" python -m mate_mcp.tokens create --agent docker-fixture --scopes read > "$data/test-bearer")
+  (umask 077; in_app "$target" python -m mate_mcp.tokens create --agent docker-fixture --scopes read > "${data}-bearers/test-bearer")
 }
 
 check_revocation() {
   local target=$1 data=$2 token_id
-  (umask 077; docker exec "$target" python -m mate_mcp.tokens create --agent revoked-fixture --scopes read > "$data/revoked-bearer")
-  token_id=$(docker exec "$target" python -m mate_mcp.tokens list | jq -er '.[] | select(.agent=="revoked-fixture") | .id')
-  docker exec "$target" python -m mate_mcp.tokens revoke "$token_id"
+  (umask 077; in_app "$target" python -m mate_mcp.tokens create --agent revoked-fixture --scopes read > "${data}-bearers/revoked-bearer")
+  token_id=$(in_app "$target" python -m mate_mcp.tokens list | jq -er '.[] | select(.agent=="revoked-fixture") | .id')
+  in_app "$target" python -m mate_mcp.tokens revoke "$token_id"
   client "$target" revoked
 }
 
@@ -168,7 +175,7 @@ client "$demo" disabled
 configure "$demo" "$scratch/demo"
 check_revocation "$demo" "$scratch/demo"
 client "$demo" demo
-docker exec -d "$demo" python /fixture/client.py stream
+in_app -d "$demo" python /fixture/client.py stream
 wait_for test -f "$scratch/demo/get-open"
 started=$SECONDS
 docker stop -t "$stop_grace" "$demo" >/dev/null
@@ -194,7 +201,7 @@ for mode in poller-relaunch concurrent-stop; do
   client "$target" disabled
   configure "$target" "$data"
   client "$target" waiting-setup
-  docker exec -d "$target" python /fixture/client.py stream
+  in_app -d "$target" python /fixture/client.py stream
   wait_for test -f "$data/get-open"
   started=$SECONDS
   printf '%s\n' "$mode" > "$data/.poller-exit"

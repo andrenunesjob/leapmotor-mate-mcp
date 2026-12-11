@@ -1,6 +1,7 @@
 import json
 import socket
 import time
+from secrets import token_urlsafe
 from threading import Event, Thread
 from types import SimpleNamespace
 
@@ -110,6 +111,57 @@ def test_get_keeps_its_normal_event_and_independent_posts_continue(loopback):
         finally:
             release.set()
             thread.join(5)
+
+
+def test_unknown_and_expired_bearers_stop_at_the_request_gate(loopback, monkeypatch):
+    from mate_mcp import audit, auth, tokens
+
+    client, _, store, _, _, reached, release, entered, _ = loopback
+    clock = SimpleNamespace(now=1_800_000_000)
+    fake_time = SimpleNamespace(time=lambda: clock.now)
+    monkeypatch.setattr(tokens, "time", fake_time)
+    monkeypatch.setattr(audit, "time", fake_time)
+    expiry = clock.now + 1
+    _, secret = tokens.create_token(store, "expiring-fixture", {"read"}, expires_at=expiry)
+    headers = _handshake(client, secret)
+    call = {"name": "mate_list_vehicles", "arguments": {}}
+
+    release.set()
+    allowed = _result(_post(client, headers, "tools/call", id=60, params=call))
+    assert not allowed.get("isError", False) and allowed["structuredContent"]["vehicles"] == []
+    assert "60" in entered and reached.is_set()
+    before = len(entered)
+    reached.clear()
+
+    lookups = []
+    authenticate_digest = auth.authenticate_digest
+
+    def lookup(store, digest):
+        lookups.append(digest)
+        return authenticate_digest(store, digest)
+
+    monkeypatch.setattr(auth, "authenticate_digest", lookup)
+
+    def unauthorized_audits():
+        with store.connect() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT at, source_ip, summary, agent, target, operation, mate_log_id "
+                "FROM audit WHERE outcome='unauthorized' ORDER BY id"
+            )]
+
+    assert unauthorized_audits() == []
+    unknown = token_urlsafe(32)
+    expected_audits = []
+    for request_id, (bearer, now) in enumerate(((unknown, clock.now), (secret, expiry)), start=61):
+        clock.now = now
+        denied = _post(client, {**headers, "Authorization": f"Bearer {bearer}"},
+                       "tools/call", id=request_id, params=call)
+        assert denied.status_code == 401 and denied.headers["WWW-Authenticate"] == "Bearer"
+        assert denied.content == b""
+        assert len(entered) == before and not reached.is_set()
+        expected_audits.append((now, "127.0.0.1", "bearer authentication failed", None, None, None, None))
+        assert unauthorized_audits() == expected_audits
+    assert lookups == [tokens.token_digest(unknown), tokens.token_digest(secret)]
 
 
 def _initialize_elicitation(client, secret):

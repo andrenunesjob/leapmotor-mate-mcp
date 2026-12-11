@@ -196,14 +196,35 @@ def test_standard_dependency_set_refuses_fork_entry_without_sdk():
     assert "requires the pinned MCP SDK" in process.stderr
 
 
-def test_offline_image_client_distinguishes_allowed_and_denied_provider_calls(child_fixture, tmp_path, monkeypatch):
+def test_offline_image_mount_preflight_requires_writable_data_and_private_bearers(tmp_path):
+    probe = runpy.run_path(str(ROOT / "mcp/scripts/image-check-client.py"))["probe"]
+    data = tmp_path / "data"
+    bearer_dir = tmp_path / "bearers"
+    data.mkdir()
+    bearer_dir.mkdir(mode=0o700)
+    probe("mount-check", data=data, bearer_dir=bearer_dir)
+    assert not list(data.iterdir())
+    with pytest.raises(FileNotFoundError):
+        probe("mount-check", data=data / "missing", bearer_dir=bearer_dir)
+    public = tmp_path / "public"
+    public.mkdir()
+    public.chmod(0o755)
+    with pytest.raises(RuntimeError, match="private fixture directory"):
+        probe("mount-check", data=data, bearer_dir=public)
+
+
+def test_offline_image_client_distinguishes_allowed_and_denied_provider_calls(
+        child_fixture, tmp_path, tmp_path_factory, monkeypatch):
     from mate_mcp.store import Store
     from mate_mcp.tokens import create_token
 
     mcp_dir = tmp_path / "mcp"
     _, secret = create_token(Store(mcp_dir), "image-fixture", {"read"})
     (mcp_dir / "config.toml").write_text('enabled=true\nallowed_hosts=["127.0.0.1"]\n')
-    (tmp_path / "test-bearer").write_text(secret)
+    bearer_dir = tmp_path_factory.mktemp("image-bearers")
+    bearer = bearer_dir / "test-bearer"
+    bearer.touch(mode=0o600)
+    bearer.write_text(secret)
     db_path = tmp_path / "mate.db"
 
     def vehicles_ready():
@@ -233,7 +254,7 @@ def test_offline_image_client_distinguishes_allowed_and_denied_provider_calls(ch
             assert child.poll() is None, log_path.read_text()
             probe = runpy.run_path(str(ROOT / "mcp/scripts/image-check-client.py"))["probe"]
             monkeypatch.setitem(probe.__globals__, "base", f"http://127.0.0.1:{port}")
-            probe("provider-policy", data=tmp_path)
+            probe("provider-policy", data=tmp_path, bearer_dir=bearer_dir)
         finally:
             if child.poll() is None:
                 child.terminate()
