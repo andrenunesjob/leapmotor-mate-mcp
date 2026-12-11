@@ -1,0 +1,46 @@
+name: MCP
+
+on:
+  pull_request:
+    branches: [mcp]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install standard and fork test dependencies
+        run: |
+          python -m venv .venv-standard
+          .venv-standard/bin/python -m pip install -r web/requirements.txt -r poller/requirements.txt
+          .venv-standard/bin/python -m pip check
+          python -m venv .venv-mcp
+          test "$(grep -Fxc 'uvicorn[standard]==0.30.0' web/requirements.txt)" = '1'
+          grep -Fxv 'uvicorn[standard]==0.30.0' web/requirements.txt > "$RUNNER_TEMP/fork-web-req.txt"
+          .venv-mcp/bin/python -m pip install -r "$RUNNER_TEMP/fork-web-req.txt" -r poller/requirements.txt -r mcp/requirements.txt pytest pytest-socket
+          .venv-mcp/bin/python -m pip check
+      - name: Run MCP tests and documentation checks
+        run: |
+          MATE_TEST_STANDARD_PYTHON="$PWD/.venv-standard/bin/python" .venv-mcp/bin/python -m pytest -q --allow-hosts=127.0.0.1,::1,localhost mcp/tests
+          python mcp/scripts/check_docs.py .
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check both images with isolated fixture data
+        run: bash mcp/scripts/docker-checks.sh

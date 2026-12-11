@@ -1,0 +1,16 @@
+enabled = false
+control_enabled = false
+route = "tailscale"
+allowed_hosts = ["mate.example.ts.net"]
+trusted_proxies = ["127.0.0.1"]
+probe = false
+
+[limits]
+requests_per_minute = 60
+
+[cloudflare]
+team_domain = "example.cloudflareaccess.com"
+audience = ""
+
+[confirm]
+"send_command.unlock" = true

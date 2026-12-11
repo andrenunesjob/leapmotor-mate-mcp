@@ -6,12 +6,15 @@ import ssl
 import time
 import logging
 import threading
+from collections.abc import Callable, Set
+from typing import TypeVar
 
 from api_backend import LeapmotorApiClient
 from api_v2_bridge import is_refused_password
 from leapmotor_cloud import mate_compat
 
 log = logging.getLogger(__name__)
+_ReadResult = TypeVar("_ReadResult")
 
 
 def _classify_outcome(ok: bool, msg: str) -> str:
@@ -531,6 +534,20 @@ class LeapmotorSession:
                     log.warning("Charge schedule fetch (attempt %d): %s", attempt + 1, e)
                     self._reset()
             return None
+
+    def refresh_membership(self, verify_membership: Callable[[], Set[str]]) -> None:
+        """Refresh account membership under the native lock without selecting a car."""
+        with self._lock:
+            verify_membership()
+
+    def read_verified_vin(
+        self, vin: str, *, verify_membership: Callable[[], Set[str]], read: Callable[[str], _ReadResult],
+    ) -> tuple[bool, _ReadResult | None]:
+        """Use call-local read callbacks under the native lock, never the picker or `_api`."""
+        with self._lock:
+            if vin not in verify_membership():
+                return False, None
+            return True, read(vin)
 
     def get_climate_schedule(self) -> list | None:
         """Native climate schedule (cmd 171) — list of control dicts. Read-only, safe.

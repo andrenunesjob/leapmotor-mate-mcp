@@ -76,6 +76,10 @@ elif [ -f "$(dirname "${DB_PATH}")/demo.flag" ]; then
   DEMO_ACTIVE=1
 fi
 
+if [ "${MATE_MCP_FORK:-0}" = "1" ]; then
+  exec python3 /app/mcp/supervisor.py "${DEMO_ACTIVE}"
+fi
+
 if [ -n "${DEMO_ACTIVE}" ]; then
   # Demo mode: bundled sample data, no account/cloud, web only.
   echo "[LeapMotor Mate] DEMO MODE — generating sample data at /data/demo.db (no account, no cloud)"
