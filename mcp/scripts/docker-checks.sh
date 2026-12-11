@@ -10,6 +10,7 @@ name="mate-pr01-$$"
 base="${name}-base:local"
 fork="${name}-fork:local"
 companion="${name}-companion:local"
+client_path=/fixture-tools/image-check-client.py
 # One 3s MCP drain across server and lifespan + 3s Uvicorn connections + 3s SDK
 # teardown + bounded 12s reap and at most 2s forced reap. 35s includes margin.
 stop_grace=35
@@ -40,9 +41,15 @@ start() {
   # Match the bind mount owner without widening permissions or adding capabilities.
   # Only the app and its exec clients see the separate read-only bearer mount.
   local -a mounts=(--network none --user "$fixture_user" --security-opt no-new-privileges --cap-drop ALL
-    -v "$root/mcp/scripts/image-check-client.py:/fixture/client.py:ro"
+    -v "$root/mcp/scripts/image-check-client.py:$client_path:ro"
     -v "$data:/data" -v "${data}-bearers:/fixture/bearers:ro")
-  docker run --rm "${mounts[@]}" --entrypoint python "$image" /fixture/client.py mount-check
+  docker run --rm "${mounts[@]}" --entrypoint python "$image" "$client_path" mount-check
+  # sitecustomize puts /fixture first while the provider installs the native poller client.
+  docker run --rm "${mounts[@]}" --entrypoint python "$image" -c '
+from importlib.machinery import PathFinder
+client = PathFinder.find_spec("client", ["/fixture", "/app/poller"])
+assert client and client.origin == "/app/poller/client.py", client
+'
   containers+=("$target")
   docker run -d --name "$target" --stop-timeout "$stop_grace" "${mounts[@]}" \
     -e MATE_TEST_FIXTURE_ROOT=/fixture -e MATE_TEST_PROCESS_CONTROLS=/data -e MATE_TEST_IMAGE_FIXTURES=1 \
@@ -54,7 +61,7 @@ start() {
 }
 
 in_app() { docker exec --user "$fixture_user" "$@"; }
-client() { in_app "$1" python /fixture/client.py "$2"; }
+client() { in_app "$1" python "$client_path" "$2"; }
 
 offline() {
   local target=$1 data=$2 helper="$1-companion-${#containers[@]}"
@@ -183,7 +190,7 @@ client "$demo" disabled
 configure "$demo" "$scratch/demo"
 check_revocation "$demo" "$scratch/demo"
 client "$demo" demo
-in_app -d "$demo" python /fixture/client.py stream
+in_app -d "$demo" python "$client_path" stream
 wait_for test -f "$scratch/demo/get-open"
 started=$SECONDS
 docker stop -t "$stop_grace" "$demo" >/dev/null
@@ -209,7 +216,7 @@ for mode in poller-relaunch concurrent-stop; do
   client "$target" disabled
   configure "$target" "$data"
   client "$target" waiting-setup
-  in_app -d "$target" python /fixture/client.py stream
+  in_app -d "$target" python "$client_path" stream
   wait_for test -f "$data/get-open"
   started=$SECONDS
   printf '%s\n' "$mode" > "$data/.poller-exit"
