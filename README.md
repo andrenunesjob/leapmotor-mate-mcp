@@ -1,5 +1,11 @@
 # LeapMotor Mate
 
+DISCLAIMER: 
+- The goal: Being able to ask grokbot/hermes/openclaw any information about the car or to execute any command that is available on the original platform (depends on the model of your car).
+- This fork introduces a MCP to the original application. This is being developed as an experiment and for PERSONAL USE.
+- The experiment: All the code is being developed by a team of Hermes Agents using Sol 6.2 (I had too many resets to waste). I'm not validating or going through any code. It's being autonomously developed so expect AI Slop.
+- How I use this: I have an Unraid Homelab running this as a Docker Container. My grokbot, hermes and openclaw are connected to Tailscale and will reach the app through there. 
+
 **v5.10.5:** on Events, the changes that came in one reading from the car stand in one band, with the time once ([#534](https://github.com/ProtossBlaster/leapmotor-mate/pull/534), @arekm).
 See [release notes and upgrade impact](docs/releases/v5.10.5.md).
 
