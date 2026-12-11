@@ -81,9 +81,17 @@ require_fixtures() {
 }
 
 wait_for() {
-  local cutoff=$((SECONDS + 60))
-  until "$@" >/dev/null 2>&1; do
-    if (( SECONDS >= cutoff )); then printf 'timeout: %s\n' "$1" >&2; return 1; fi
+  local cutoff=$((SECONDS + 60)) log="$scratch/readiness.log"
+  until "$@" >"$log" 2>&1; do
+    if (( SECONDS >= cutoff )); then
+      printf 'timeout: %s\n' "$*" >&2
+      tail -n 40 "$log" >&2 || true
+      if [[ $1 = client ]]; then
+        docker inspect --format 'state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$2" >&2 || true
+        docker logs --tail 60 "$2" >&2 || true
+      fi
+      return 1
+    fi
     sleep .25
   done
 }
