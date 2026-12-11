@@ -72,7 +72,7 @@ class ReadOnlyBridge(bridge.NewAPIClient):
     def __init__(self, proof: Proof, recheck, reject):
         # NewAPIClient.__init__ may persist a device ID. Only initialize the wire fields
         # _apply_session/read need; never create a native client or load a password.
-        self.language = "en"
+        self.language = "en-US"
         self._routes = {}
         self._recheck = recheck
         self._reject = reject

@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import re
 from pathlib import Path
@@ -64,3 +65,39 @@ def test_fingerprint_canonical_serialization():
     assert expected != fingerprint({**payload, "b": 0})
     with pytest.raises(ValueError):
         fingerprint(float("nan"))
+
+
+def test_every_native_registry_entry_has_exactly_one_disposition():
+    from mate_mcp.catalog import CATALOG
+
+    repo = Path(__file__).resolve().parents[2]
+    native = ast.parse((repo / "web/main.py").read_text())
+    dispatch = next(ast.literal_eval(ast.Tuple(elts=node.value.keys)) for node in native.body
+                    if isinstance(node, ast.Assign) and any(isinstance(n, ast.Name) and n.id == "_COMMANDS"
+                                                           for n in node.targets))
+    standard = set(CATALOG["mate_send_command"].actions)
+    typed = {"open_windows", "close_windows", "recirc_toggle", "seat_heat_driver_on",
+             "seat_heat_driver_off", "seat_vent_driver_on", "seat_vent_driver_off"}
+    unavailable = {"battery_preheat_off", "sentry_on", "sentry_off"}
+    assert set(dispatch) == standard | typed | unavailable
+    assert len(dispatch) == len(standard) + len(typed) + len(unavailable)
+    inventory = (repo / "mcp/INVENTORY.md").read_text()
+    assert all(f"`{key}`" in inventory for key in unavailable | typed)
+
+
+@pytest.mark.parametrize("body,expected", [
+    (b'{"code":0,"data":{"eventId":"synthetic"}}', "accepted_unconfirmed"),
+    (b'{"code":0}', "accepted_unconfirmed"),
+    (b'{"code":40}', "refused"),
+    (b'{}', "unknown"),
+])
+def test_native_receipt_projection(body, expected):
+    import mate_api  # noqa: F401
+    from api_v2_bridge import _answer
+    from leapmotor_cloud.b10_commands import interpret
+    from leapmotor_cloud.transport import Response
+    from mate_mcp.results import receipt_result
+
+    receipt = interpret(Response(status=200, body=body))
+    assert isinstance(_answer(receipt), str)
+    assert receipt_result(receipt)["outcome"] == expected

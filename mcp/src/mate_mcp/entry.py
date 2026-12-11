@@ -26,7 +26,7 @@ from .store import Store
 from .tokens import authenticate_digest
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("uvicorn.error")
 _BODY_LIMIT = 128 * 1024
 _SESSION_LIMIT = 256
 _SESSION_IDLE = 1800
@@ -75,6 +75,8 @@ async def _body(scope, receive):
             # namespace before the exact body is admitted to the pinned SDK.
             if post_key(raw.get("id")) != post_key(message.id):
                 raise ValueError
+        if isinstance(message, types.JSONRPCNotification) and message.method == "notifications/cancelled":
+            post_key((message.params or {}).get("requestId"))
         return message, bytes(buf)
     except TimeoutError:
         raise ProtocolError(408) from None
