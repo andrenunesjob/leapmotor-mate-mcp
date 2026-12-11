@@ -1,4 +1,5 @@
 """Scripted provider boundaries for synthetic Mate tests."""
+import base64
 import json
 import os
 import sys
@@ -84,6 +85,32 @@ def install_image_providers(role, data):
         raise AssertionError("no cloud wire calls allowed in the image fixture")
 
     UrllibTransport.send = no_cloud
+    if role == "web" and os.environ.get("MATE_TEST_MCP_MEMBERSHIP") == "1":
+        import api_v2_bridge
+        from mate_mcp import vehicles
+        from mate_mcp.native_proof import Proof
+
+        certs = ("synthetic-member-cert", "synthetic-member-key")
+        expiry = time.time() + 600
+        proof = Proof("synthetic-binding", "synthetic-generation", "synthetic-proof", expiry, {
+            "token": "fixture.e30.fixture", "user_id": "synthetic", "device_id": "1" * 32,
+            "key": base64.b64encode(b"1" * 32).decode(), "cert": certs[0], "private_key": certs[1],
+            "expires_at": expiry,
+        })
+        vehicles.current_proof = lambda: proof
+        certificate_usable = api_v2_bridge.certificate_usable
+        api_v2_bridge.certificate_usable = lambda cert, key, **kwargs: (
+            (cert, key) == certs or certificate_usable(cert, key, **kwargs))
+
+        def membership_only(_transport, request, *, client_cert):
+            expected_url = api_v2_bridge.GLOBAL_ORIGIN + "/app/app-global-service/v1/vehicle/list?"
+            if request.method != "GET" or request.url != expected_url or client_cert != tuple(map(Path, certs)):
+                no_cloud()
+            record("membership")
+            response = {"code": 0, "data": {"bindcars": [{"vin": vin} for vin in IMAGE_VINS], "sharedcars": []}}
+            return SimpleNamespace(status=200, body=json.dumps(response).encode())
+
+        UrllibTransport.send = membership_only
     if role in {"web", "poller"}:
         # The poller's wallbox and place lookups can also import from the web tree.
         web = str(Path(mate_api.__file__).resolve().parents[1] / "web")

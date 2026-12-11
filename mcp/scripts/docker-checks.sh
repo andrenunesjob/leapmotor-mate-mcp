@@ -9,8 +9,8 @@ name="mate-pr01-$$"
 base="${name}-base:local"
 fork="${name}-fork:local"
 companion="${name}-companion:local"
-# 3s MCP drain + 3s Uvicorn connections + 3s SDK teardown + bounded 12s reap
-# and at most 2s forced reap. A forced exit is not graceful. 35s includes margin.
+# One 3s MCP drain across server and lifespan + 3s Uvicorn connections + 3s SDK
+# teardown + bounded 12s reap and at most 2s forced reap. 35s includes margin.
 stop_grace=35
 cleanup() {
   local i
@@ -141,12 +141,19 @@ for edition in standard fork; do
   mkdir -p "$data"
   touch "$data/broker-enabled"
   printf 'listener 18883 127.0.0.1\nallow_anonymous true\npersistence false\n' > "$data/mosquitto.conf"
-  start "$target" "$image" "$data" -e MATE_AUTH_PASSWORD=isolated-fixture-password -e LEAPMOTOR_USER=synthetic
+  membership_fixture=()
+  if [[ "$edition" = fork ]]; then membership_fixture=(-e MATE_TEST_MCP_MEMBERSHIP=1); fi
+  start "$target" "$image" "$data" -e MATE_AUTH_PASSWORD=isolated-fixture-password -e LEAPMOTOR_USER=synthetic \
+    "${membership_fixture[@]}"
   containers+=("$broker")
   docker run -d --name "$broker" --network "container:$target" --security-opt no-new-privileges --cap-drop ALL \
     -v "$data/mosquitto.conf:/fixture/mosquitto.conf:ro" "$companion" mosquitto -c /fixture/mosquitto.conf >/dev/null
   wait_for client "$target" browser
   offline "$target" "$data" python /fixture/companion.py picker
+  if [[ "$edition" = fork ]]; then
+    configure "$target" "$data"
+    client "$target" provider-policy
+  fi
   touch "$data/ready-on"
   offline "$target" "$data" python /fixture/companion.py poller
   require_fixtures "$target" 1 1
@@ -159,7 +166,6 @@ start "$demo" "$fork" "$scratch/demo" -e MATE_DEMO=1
 wait_for client "$demo" browser
 client "$demo" disabled
 configure "$demo" "$scratch/demo"
-client "$demo" denied
 check_revocation "$demo" "$scratch/demo"
 client "$demo" demo
 docker exec -d "$demo" python /fixture/client.py stream

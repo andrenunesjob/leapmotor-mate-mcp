@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -34,6 +35,25 @@ def transport(tmp_path, monkeypatch):
     app = ForkApp(web, tmp_path, list_vehicles=list_vehicles)
     with TestClient(app, base_url="http://mate.test") as client:
         yield client, tmp_path / "config.toml", token_id, secret, calls, store
+
+
+def test_lifespan_does_not_repeat_a_failed_predrain(tmp_path, monkeypatch, caplog):
+    from mate_mcp import entry
+
+    monkeypatch.setattr(entry, "STREAM_DRAIN_SECONDS", 0.01)
+    app = entry.ForkApp(Starlette(), tmp_path)
+
+    async def shutdown():
+        async with app.lifespan.router.lifespan_context(app.lifespan):
+            app._drained.clear()
+            await app.drain()  # The same pre-lifespan drain that the fork server invokes.
+            assert not app.graceful
+
+    with caplog.at_level("INFO", logger=entry.log.name):
+        asyncio.run(shutdown())
+    assert caplog.messages.count("MCP request cleanup timed out") == 1
+    assert caplog.messages.count("MCP SDK cleanup completed") == 1
+    assert not app.graceful
 
 
 def _post(client, headers, method, *, id=1, params=None):

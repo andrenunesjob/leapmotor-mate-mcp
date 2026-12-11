@@ -93,11 +93,12 @@ def browser_journey(mode):
             page.wait_for_url(BASE + "/")
             picker = page.locator('select[name="vin"]:visible')
             expect(picker.locator("option")).to_have_count(2)
-            with page.expect_response(BASE + "/api/select-vehicle") as response:
-                picker.select_option(VINS[1])
-            assert response.value.status == 204 and response.value.headers["hx-refresh"] == "true"
-            eventually(lambda: select("leapmotor_mate.db", "SELECT value FROM settings WHERE key='active_vehicle_vin'")
-                       == [(VINS[1],)])
+            for vin in (VINS[1], VINS[0]):
+                with page.expect_event("domcontentloaded"), page.expect_response(BASE + "/api/select-vehicle") as response:
+                    picker.select_option(vin)
+                assert response.value.status == 204 and response.value.headers["hx-refresh"] == "true"
+                expect(picker).to_have_value(vin)
+                assert selected_vin() == [(vin,)]
         browser.close()
 
 
@@ -148,6 +149,10 @@ def provider_calls(event):
     return [vin for _, name, vin in map(json.loads, path.read_text().splitlines()) if name == event] if path.exists() else []
 
 
+def selected_vin():
+    return select("leapmotor_mate.db", "SELECT value FROM settings WHERE key='active_vehicle_vin'")
+
+
 def poller():
     def positions():
         try:
@@ -160,6 +165,7 @@ def poller():
     eventually(positions)
     telemetry()
     assert not provider_calls("find_vehicle")
+    assert selected_vin() == [(VINS[0],)]
     mqtt("mosquitto_pub", "-q", "1", "-t", f"pr01/{VINS[1]}/command", "-m", "find_car")
     eventually(lambda: provider_calls("find_vehicle"))
     eventually(lambda: provider_calls("prepare_car"))

@@ -113,6 +113,7 @@ class ForkApp:
         self._sdk_exit = asyncio.Event()
         self._drained = asyncio.Event()
         self._drained.set()
+        self._drain_timed_out = False
 
     @property
     def store(self):
@@ -158,9 +159,12 @@ class ForkApp:
 
     async def drain(self):
         self.begin_shutdown()
+        if self._drained.is_set() or self._drain_timed_out:
+            return
         with anyio.move_on_after(STREAM_DRAIN_SECONDS) as limit:
             await self._drained.wait()
         if limit.cancelled_caught:
+            self._drain_timed_out = True
             self.graceful = False
             log.error("MCP request cleanup timed out")
 

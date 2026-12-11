@@ -21,19 +21,20 @@ from test_pr01_transport import _handshake
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("stopping", [False, True])
-@pytest.mark.parametrize("failure", ["already-exited", "cleanup-failed", "reap-timeout"])
+@pytest.mark.parametrize("stopping", [False, True], ids=["poller-relaunch", "external-stop"])
+@pytest.mark.parametrize("failure", ["already-exited", "already-killed", "cleanup-failed", "reap-timeout"])
 def test_supervisor_reports_non_graceful_web_exit_without_relaunch(failure, stopping, monkeypatch, tmp_path):
     launcher = runpy.run_path(str(ROOT / "mcp/supervisor.py"))
     supervisor = launcher["Supervisor"]()
     web = Mock(pid=101)
     poller = Mock(pid=102)
     poller.poll.return_value = poller.wait.return_value = 42
-    web.poll.return_value = 70 if failure == "already-exited" else None
+    exited_status = {"already-exited": 70, "already-killed": -signal.SIGKILL}.get(failure)
+    web.poll.return_value = exited_status
     if failure == "reap-timeout":
         web.wait.side_effect = [subprocess.TimeoutExpired("web", 12), -signal.SIGKILL]
     else:
-        web.wait.return_value = 70
+        web.wait.return_value = 70 if exited_status is None else exited_status
 
     cycles = 0
 
@@ -50,7 +51,7 @@ def test_supervisor_reports_non_graceful_web_exit_without_relaunch(failure, stop
     monkeypatch.setenv("DB_PATH", str(tmp_path / "mate.db"))
     assert supervisor.run() == 70
     assert not supervisor.children
-    assert web.terminate.called == (failure != "already-exited")
+    assert web.terminate.called == (exited_status is None)
     assert web.kill.called == (failure == "reap-timeout")
 
 
@@ -193,6 +194,50 @@ def test_standard_dependency_set_refuses_fork_entry_without_sdk():
     process = subprocess.run(command, env=env, cwd=ROOT, capture_output=True, timeout=5, text=True)
     assert process.returncode == 3
     assert "requires the pinned MCP SDK" in process.stderr
+
+
+def test_offline_image_client_distinguishes_allowed_and_denied_provider_calls(child_fixture, tmp_path, monkeypatch):
+    from mate_mcp.store import Store
+    from mate_mcp.tokens import create_token
+
+    mcp_dir = tmp_path / "mcp"
+    _, secret = create_token(Store(mcp_dir), "image-fixture", {"read"})
+    (mcp_dir / "config.toml").write_text('enabled=true\nallowed_hosts=["127.0.0.1"]\n')
+    (tmp_path / "test-bearer").write_text(secret)
+    db_path = tmp_path / "mate.db"
+
+    def vehicles_ready():
+        try:
+            with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as db:
+                rows = db.execute("SELECT vin FROM vehicles ORDER BY vin").fetchall()
+        except sqlite3.OperationalError:
+            return False
+        return rows == [("MCPFIXTURE0000001",), ("MCPFIXTURE0000002",)]
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    log_path = tmp_path / "launcher.log"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "DB_PATH": str(db_path),
+           "CERT_DIR": str(tmp_path / "certs"), "DATA_CERT_DIR": str(tmp_path / "certs"),
+           "WEB_PORT": str(port), "MATE_DESKTOP": "1", "MATE_MCP_DIR": str(mcp_dir),
+           "MATE_TEST_FIXTURE_ROOT": str(ROOT / "tests"), "MATE_TEST_PROCESS_CONTROLS": str(tmp_path),
+           "MATE_TEST_IMAGE_FIXTURES": "1", "MATE_TEST_MCP_MEMBERSHIP": "1", "LEAPMOTOR_USER": "synthetic",
+           "PYTHONUNBUFFERED": "1"}
+    with log_path.open("w") as log:
+        child = subprocess.Popen([sys.executable, str(ROOT / "mcp/supervisor.py")],
+                                 env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            _wait(lambda: child.poll() is not None or ("Application startup complete." in log_path.read_text()
+                  and vehicles_ready()))
+            assert child.poll() is None, log_path.read_text()
+            probe = runpy.run_path(str(ROOT / "mcp/scripts/image-check-client.py"))["probe"]
+            monkeypatch.setitem(probe.__globals__, "base", f"http://127.0.0.1:{port}")
+            probe("provider-policy", data=tmp_path)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                assert child.wait(10) == 0
 
 
 def test_offline_image_fixture_feeds_real_poller_and_ready_follows_vin(child_fixture, tmp_path):

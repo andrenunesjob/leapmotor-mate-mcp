@@ -34,24 +34,37 @@ def events(reply):
             yield json.loads(line[6:])
 
 
-def denied(headers):
-    def calls():
-        path = Path("/data/provider-events.jsonl")
-        return path.read_bytes() if path.exists() else b""
+def provider_policy(headers, data):
+    def memberships():
+        path = data / "provider-events.jsonl"
+        if not path.exists():
+            return []
+        return [event for role, event, _ in map(json.loads, path.read_text().splitlines())
+                if role == "web" and event in {"membership", "unexpected_cloud"}]
 
-    before = calls()
-    for changes, status in [({"Authorization": "Bearer unknown-fixture"}, 401),
-                            ({"Host": "other.invalid"}, 403),
-                            ({"Origin": "http://other.invalid"}, 403)]:
-        with rpc({**headers, **changes}, "tools/call", {"name": "mate_list_vehicles"}) as reply:
+    call = {"name": "mate_list_vehicles", "arguments": {}}
+    assert memberships() == []
+    with rpc(headers, "tools/call", call, id=2) as reply:
+        assert reply.status == 200
+        answer = next(events(reply))["result"]
+        assert not answer.get("isError", False), answer
+        value = answer["structuredContent"]
+        assert value["source"] == "cloud" and not value["demo"] and len(value["vehicles"]) == 2, value
+    assert memberships() == ["membership"]
+
+    no_auth = {k: v for k, v in headers.items() if k != "Authorization"}
+    cases = [({**headers, "Authorization": "Bearer unknown-fixture"}, 401),
+             ({**headers, "Host": "other.invalid"}, 403),
+             ({**headers, "Origin": "http://other.invalid"}, 403),
+             (no_auth, 401)]
+    for request_id, (denied_headers, status) in enumerate(cases, start=3):
+        with rpc(denied_headers, "tools/call", call, id=request_id) as reply:
             assert reply.status == status, (reply.status, status)
-    with rpc({k: v for k, v in headers.items() if k != "Authorization"}, "tools/call",
-             {"name": "mate_list_vehicles"}) as reply:
-        assert reply.status == 401
-    assert calls() == before
+        assert memberships() == ["membership"]
+    print("offline MCP provider policy: one allowed membership read, zero additional denied calls")
 
 
-def probe(mode):
+def probe(mode, *, data=Path("/data")):
     if mode == "browser":
         with response("/healthz") as health, response("/") as page:
             assert health.status == page.status == 200
@@ -63,7 +76,7 @@ def probe(mode):
     from mcp.types import LATEST_PROTOCOL_VERSION
 
     secret_file = "revoked-bearer" if mode == "revoked" else "test-bearer"
-    secret = (Path("/data") / secret_file).read_text().strip()
+    secret = (data / secret_file).read_text().strip()
     headers = {"Authorization": f"Bearer {secret}", "Accept": "application/json, text/event-stream",
                "Content-Type": "application/json"}
     with response("/mcp") as missing:
@@ -71,9 +84,6 @@ def probe(mode):
     if mode == "revoked":
         with rpc(headers, "tools/call", {"name": "mate_list_vehicles"}) as reply:
             assert reply.status == 401
-        return
-    if mode == "denied":
-        denied(headers)
         return
     with rpc(headers, "initialize", {"protocolVersion": LATEST_PROTOCOL_VERSION, "capabilities": {},
                                       "clientInfo": {"name": "fixture", "version": "1"}}) as initialized:
@@ -83,12 +93,15 @@ def probe(mode):
         headers["MCP-Protocol-Version"] = LATEST_PROTOCOL_VERSION
     with rpc(headers, "notifications/initialized", id=None) as initialized:
         assert initialized.status == 202
+    if mode == "provider-policy":
+        provider_policy(headers, data)
+        return
     if mode == "stream":
         with response("/mcp", headers=headers) as get:
             assert get.status == 200
-            Path("/data/get-open").touch()
+            (data / "get-open").touch()
             assert not list(events(get))
-            Path("/data/get-closed").touch()
+            (data / "get-closed").touch()
         return
     with rpc(headers, "tools/list") as discovery:
         assert [x["name"] for x in next(events(discovery))["result"]["tools"]] == ["mate_list_vehicles"]
@@ -98,7 +111,7 @@ def probe(mode):
             value = answer["structuredContent"]
             assert value["demo"] and value["vehicles"], value
             opaque_ids = sorted(row["vehicle_id"] for row in value["vehicles"])
-            path = Path("/data/test-opaque-ids")
+            path = data / "test-opaque-ids"
             if path.exists():
                 assert json.loads(path.read_text()) == opaque_ids
             else:
