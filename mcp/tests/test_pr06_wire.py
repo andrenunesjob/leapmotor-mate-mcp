@@ -71,7 +71,7 @@ def _call(client, headers, **options):
 def test_omission_and_ineligible_continuations(wire, fx, version):
     client, initialize, _ = wire
     headers = initialize(version, {})
-    assert 'mate_update_trips' in json.dumps(_result(_post(client, headers, 'tools/list')))
+    assert 'mate_update_trips' in json.dumps(_result(_post(client, headers, 'tools/list', id=next(_ids))))
     response = _call(client, headers)
     assert response['outcome'] == 'confirmation_required'
     token = response['confirmation_token']
@@ -183,7 +183,7 @@ def test_rule_changed_and_restored_invalidates_pending_approval(wire, loopback, 
     config = loopback[1]
     original = config.read_text()
     config.write_text(original + '[confirm]\n"update_trips.delete"=false\n')
-    _result(_post(client, headers, 'tools/list'))
+    _result(_post(client, headers, 'tools/list', id=next(_ids)))
     config.write_text(original)
     assert _call(client, headers, confirmation_token=token) == {'code': 'conflict'}
     assert not fx.writes
@@ -198,9 +198,9 @@ def test_audit_through_normal_server(loopback):
     params = {'name': 'mate_get_audit_log', 'arguments': {'limit': 1}}
     for bearer in (secret, key):
         headers = _handshake(client, bearer)
-        tools = _result(_post(client, headers, 'tools/list'))['tools']
+        tools = _result(_post(client, headers, 'tools/list', id=next(_ids)))['tools']
         assert any(t['name'] == params['name'] for t in tools) == (bearer == key)
-        data = _result(_post(client, headers, 'tools/call', params=params))['structuredContent']
+        data = _result(_post(client, headers, 'tools/call', id=next(_ids), params=params))['structuredContent']
         if bearer == key:
             assert data['outcome'] == 'done' and isinstance(data['items'], list)
         else:
