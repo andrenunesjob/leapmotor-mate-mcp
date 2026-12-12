@@ -145,7 +145,9 @@ class Read:
             # Keep groups with an early child even when their parent is outside the period.
             if history and (self.lo or self.hi) or before:
                 terms, bounds = [], []
-                for op, value in [('>=', self.lo if history else None), ('<', self.hi if history else None)]:
+                # SQLite may round the last microsecond up to midnight. Include the
+                # boundary here and let contains() apply the exact half-open range.
+                for op, value in [('>=', self.lo if history else None), ('<=', self.hi if history else None)]:
                     if value:
                         terms.append(f'julianday(started_at) {op} julianday(?)')
                         bounds.append(value)
