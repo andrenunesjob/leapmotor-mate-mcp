@@ -1,16 +1,12 @@
 import re
-import time
-import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import command_client
 import db_reader
 import demo
-from api_v2_bridge import LeapmotorApiError
-from leapmotor_cloud.transport import TransportError
 
-from .native_proof import Proof, ProofRejected, ReadOnlyBridge, current_proof
+from .membership import replace_members
+from .native_proof import Proof, current_proof
 from .results import Error, ToolError
 from .store import Store
 
@@ -42,68 +38,6 @@ class Vehicles:
             raise ToolError(Error.NOT_READY)
         return proof
 
-    def _replace(self, binding, vins, *, check=lambda: None):
-        with self.store.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            check()
-            db.execute("""
-                INSERT INTO membership_refresh VALUES (?, ?) ON CONFLICT(binding)
-                DO UPDATE SET verified_at = excluded.verified_at
-            """, (binding, datetime.now(timezone.utc).isoformat()))
-            db.execute("DELETE FROM vehicle_membership WHERE binding = ?", (binding,))
-            for vin in sorted(vins):
-                db.execute("INSERT OR IGNORE INTO vehicle_ids VALUES (?, ?, ?)", (binding, vin, "v_" + uuid.uuid4().hex))
-                db.execute("INSERT INTO vehicle_membership VALUES (?, ?)", (binding, vin))
-
-    def _refresh(self, proof, *, target: Target | None = None):
-        recheck = lambda: self._proof(proof)
-
-        def reject():
-            with self.store.connect() as db:
-                db.execute("INSERT OR IGNORE INTO rejected_proofs VALUES (?, ?)", (proof.binding, proof.proof_id))
-
-        def membership():
-            nonlocal reader
-            recheck()
-            reader = ReadOnlyBridge(proof, recheck, reject)
-            vins = reader.membership()
-            # Recheck native binding before opening the MCP write transaction and avoid
-            # opening a second MCP connection once that transaction owns the lock.
-            recheck()
-            self._replace(proof.binding, vins, check=lambda: self._check_generation(proof))
-            return vins
-
-        def read(vin):
-            self._current_row(target)
-            return reader.get_climate_schedule(vin)
-
-        reader = None
-        try:
-            if target is None:
-                command_client._session.refresh_membership(membership)
-                recheck()
-                return None
-            self._current_row(target)
-            found, schedule = command_client._session.read_verified_vin(
-                target.vin, verify_membership=membership, read=read)
-            recheck()
-            if not found:
-                raise ToolError(Error.NOT_FOUND)
-            self._current_row(target)
-            if not isinstance(schedule, list) or not all(isinstance(item, dict) for item in schedule):
-                raise ValueError
-            return schedule
-        except ProofRejected:
-            raise ToolError(Error.NOT_READY) from None
-        except (OSError, TransportError, LeapmotorApiError, ValueError, KeyError, TypeError):
-            recheck()
-            raise ToolError(Error.INTEGRATION_UNAVAILABLE) from None
-
-    @staticmethod
-    def _check_generation(expected):
-        if current_proof() != expected:
-            raise ToolError(Error.NOT_READY)
-
     def _members(self, binding):
         with self.store.connect() as db:
             rows = db.execute("""
@@ -117,23 +51,13 @@ class Vehicles:
         return rows[0]["verified_at"], {row["vin"]: row["public_id"] for row in rows if row["vin"] is not None}
 
     def list(self):
-        local = db_reader.get_vehicles()
         if demo.is_demo():
-            self._replace(_DEMO, (row["vin"] for row in local))
+            local = db_reader.get_vehicles()
+            replace_members(self.store, _DEMO, (row["vin"] for row in local), datetime.now(timezone.utc).isoformat())
             binding, source, check = _DEMO, "demo", lambda: None
         else:
             proof = self._proof()
             binding, source, check = proof.binding, "cache", lambda: self._proof(proof)
-            if proof.expires_at > time.time():
-                try:
-                    self._refresh(proof)
-                except ToolError as error:
-                    if error.details["code"] != Error.INTEGRATION_UNAVAILABLE:
-                        raise
-                    # Preserve the last successful observation. A missing prior proof
-                    # is not an authoritative empty list.
-                else:
-                    source = "cloud"
             local = db_reader.get_vehicles()
         verified, ids = self._members(binding)
         rows = []
@@ -175,11 +99,3 @@ class Vehicles:
             if proof:
                 self._proof(proof)
             return result
-
-    def read_climate_schedule(self, vehicle_id):
-        if demo.is_demo():
-            raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-        proof = self._proof()
-        if proof.expires_at <= time.time():
-            raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-        return self._refresh(proof, target=self._target(proof.binding, vehicle_id))
