@@ -28,8 +28,17 @@ def audit_operation(store: Store, principal: Principal, operation: str, outcome:
         raise ValueError("invalid audit operation or outcome")
     if target is not None and target != "instance" and not _OPAQUE_TARGET.fullmatch(target):
         raise ValueError("invalid audit target")
+    if event not in {"operation", "request", "accept", "decline", "cancel", "token_use", "no_start"}:
+        raise ValueError("invalid audit event")
+    values = (int(time.time()), principal.agent, target, operation, operation, outcome.value, mate_log_id)
     with (store.connect() if db is None else nullcontext(db)) as db:
-        db.execute("""
-            INSERT INTO audit (at, agent, target, operation, summary, outcome, mate_log_id, event)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (int(time.time()), principal.agent, target, operation, operation, outcome.value, mate_log_id, event))
+        if event == "operation":
+            db.execute("""
+                INSERT INTO audit (at, agent, target, operation, summary, outcome, mate_log_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, values)
+        else:
+            db.execute("""
+                INSERT INTO audit (at, agent, target, operation, summary, outcome, mate_log_id, event)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (*values, event))

@@ -154,4 +154,5 @@ def read(app, scope, arguments):
 
 
 def invoke(app, scope, principal, arguments):
-    return read(app, scope, arguments), None
+    payload = read(app, scope, arguments)
+    return payload, f"Audit results ({len(payload['items'])} entries)"

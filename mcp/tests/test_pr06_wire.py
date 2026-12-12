@@ -205,3 +205,18 @@ def test_audit_through_normal_server(loopback):
             assert data['outcome'] == 'done' and isinstance(data['items'], list)
         else:
             assert data == {'code': 'forbidden'}
+
+
+def test_audit_cursor_stays_structured(loopback):
+    from test_pr01_transport import _handshake
+
+    client, config, store, *_ = loopback
+    config.write_text('enabled=true\ncontrol_enabled=true\nallowed_hosts=["127.0.0.1"]\n')
+    _, key = create_token(store, 'auditor', {'admin'})
+    with store.connect() as db:
+        db.executemany("INSERT INTO audit (agent,at,operation,summary,outcome) VALUES ('agent',?,'list_vehicles','x','done')",
+                       [(101,), (102,)])
+    headers = _handshake(client, key)
+    params = {'name': 'mate_get_audit_log', 'arguments': {'limit': 1}}
+    response = _result(_post(client, headers, 'tools/call', id=next(_ids), params=params))
+    assert response['structuredContent']['next_cursor'] not in json.dumps(response['content'])

@@ -19,8 +19,8 @@ from starlette.responses import JSONResponse, Response
 
 from .admission import Budget, Exchange, Session, post_key
 from .auth import origin_allowed, request_credential, source_address
+from . import confirm
 from .config import ConfigLoader
-from .confirm import StartGate, mode_for
 from .results import Error, ToolError
 from .server import MateServer, result
 from .store import Store
@@ -96,7 +96,8 @@ class SDKManager(StreamableHTTPSessionManager):
 
 class ForkApp:
     def __init__(self, web, directory, *, browser_http=None, auth_hooks=(), list_vehicles=None):
-        self.loader = ConfigLoader(directory)
+        self.confirmation = confirm
+        self.loader = ConfigLoader(directory, observe=confirm.RuleGenerations().observe)
         self._store = None
         self.auth_hooks = tuple(auth_hooks)
         self.browser_http = browser_http or web
@@ -155,6 +156,9 @@ class ForkApp:
 
     def begin_shutdown(self):
         self.shutdown_started = True
+        for session in tuple(self.sessions.values()):
+            for exchange in tuple(session.exchanges.values()):
+                exchange.prevent_start()
         for cancel in tuple(self.active):
             cancel.cancel()
 
@@ -332,8 +336,12 @@ class ForkApp:
             await response(scope, receive, send)
             return
 
-        if exchange is not None and exchange.method == "tools/call":
-            exchange.start_gate = StartGate()
+        if self.confirmation is not None and exchange is not None and exchange.method == "tools/call":
+            exchange.start_gate = self.confirmation.StartGate()
+        if isinstance(body, types.JSONRPCNotification) and body.method == "notifications/cancelled":
+            pending = session.exchanges.get(post_key(body.params["requestId"]))
+            if pending is not None:
+                pending.prevent_start()
         scope["mate_mcp.session"] = session
         scope["mate_mcp.exchange"] = exchange
         # SDK stream handling has no use for the bearer after admission.
@@ -347,13 +355,18 @@ class ForkApp:
             if wire is not None:
                 payload, wire = wire, None
                 return {"type": "http.request", "body": payload, "more_body": False}
-            return await receive()
+            event = await receive()
+            if event["type"] == "http.disconnect" and exchange is not None:
+                exchange.prevent_start()
+            return event
 
         async def send_checked(event):
             nonlocal sdk_id, status, handshake_accepted
             try:
                 self.authorize_context(scope)
             except ToolError:
+                if exchange is not None:
+                    exchange.prevent_start()
                 cancel.cancel()
                 await anyio.lowlevel.checkpoint()
             if event["type"] == "http.response.start":
@@ -375,7 +388,8 @@ class ForkApp:
                                 capabilities = (body.params or {}).get("capabilities")
                                 self.sessions[sdk_id] = Session(
                                     sdk_id, credential.digest, negotiated, budget, opening_slot,
-                                    confirmation_mode=mode_for(negotiated, capabilities),
+                                    confirmation_mode=(self.confirmation.mode_for(negotiated, capabilities)
+                                                       if self.confirmation is not None else "deny"),
                                     expiries=time.monotonic() + _HANDSHAKE_IDLE,
                                 )
                                 handshake_accepted = True
@@ -390,6 +404,8 @@ class ForkApp:
                 try:
                     self.authorize_context(scope)
                 except ToolError:
+                    if exchange is not None:
+                        exchange.prevent_start()
                     cancel.cancel()
                     return
 
@@ -415,8 +431,7 @@ class ForkApp:
                     # session rather than re-admitting the same key against that work.
                     await self._close(session)
                 if exchange is not None:
-                    if exchange.start_gate is not None:
-                        exchange.start_gate.cancel()
+                    exchange.prevent_start()
                     exchange.http_open = False
                     if not exchange.running or exchange.worker_finished:
                         session.release_exchange(exchange)

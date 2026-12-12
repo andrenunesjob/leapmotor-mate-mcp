@@ -17,6 +17,8 @@ from .vehicles import Vehicles
 
 
 def result(payload, *, error=False, text=None):
+    if any(key in payload for key in ("cursor", "next_cursor", "confirmation_token")) and not (text and text.strip()):
+        raise ToolError(Error.INTEGRATION_UNAVAILABLE)
     return types.CallToolResult(isError=error, structuredContent=payload,
                                 content=[types.TextContent(type="text", text=text or json.dumps(payload))])
 

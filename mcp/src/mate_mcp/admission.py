@@ -77,6 +77,10 @@ class Exchange:
     elicitation_slot: object = None
     elicitation_id: int | None = None
 
+    def prevent_start(self):
+        if self.start_gate is not None:
+            self.start_gate.cancel()
+
 
 @dataclass(eq=False)
 class Session:
@@ -92,6 +96,7 @@ class Session:
     expiries: float = 0
 
     def release_exchange(self, exchange):
+        exchange.prevent_start()
         self.budget.release(exchange.elicitation_slot)
         exchange.elicitation_slot = None
         exchange.elicitation_id = None
@@ -101,8 +106,6 @@ class Session:
     def release(self):
         self.budget.release(self.initialized_slot)
         for exchange in tuple(self.exchanges.values()):
-            if exchange.start_gate is not None:
-                exchange.start_gate.cancel()
             self.release_exchange(exchange)
             if exchange.cancel is not None:
                 exchange.cancel.cancel()

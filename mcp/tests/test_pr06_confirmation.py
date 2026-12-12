@@ -11,7 +11,7 @@ from mcp import types
 
 from mate_mcp import confirm
 from mate_mcp.auth import Credential
-from mate_mcp.config import Config, RuleGenerations
+from mate_mcp.config import Config
 from mate_mcp.fingerprint import fingerprint
 from mate_mcp.results import Error, Outcome, ToolError
 from mate_mcp.store import Store
@@ -219,7 +219,7 @@ def test_rule_relaxation_never_turns_continuation_into_ordinary_call(fx):
 
 
 def test_generations_follow_effective_rules_not_file_edits():
-    rules = RuleGenerations()
+    rules = confirm.RuleGenerations()
     first = rules.observe(Config(enabled=True))
     unrelated = rules.observe(Config(enabled=True, confirm={OP: True, 'list_vehicles': True}))
     assert unrelated[OP] == first[OP] and unrelated['list_vehicles'] != first['list_vehicles']
