@@ -306,10 +306,10 @@ def _charges(req):
     return collection(req, rows, charge_card, mate.charges_totals, mate.charges_totals)
 
 
-def invoke(vehicles, principal, arguments):
+def invoke(app, scope, principal, arguments):
     args = normalize(DEFINITION, principal, arguments)
     if args['view'] == 'import_template':
         return {'view': 'import_template', 'outcome': 'done', 'as_of': datetime.now(UTC).isoformat(),
                 'source': 'static', 'freshness': 'bundled', 'units': 'CSV', 'mime_type': 'text/csv',
                 'csv': TEMPLATE}, 'Mate charge import template (CSV).'
-    return snapshot(vehicles, principal, args, _charges)
+    return snapshot(app.store, principal, args, _charges)

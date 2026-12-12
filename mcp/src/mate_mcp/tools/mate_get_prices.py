@@ -13,6 +13,7 @@ import jsonschema
 from mcp import types
 
 from ..results import Error, ToolError
+from ..vehicles import Vehicles
 
 
 STRING = {'type': 'string'}
@@ -202,7 +203,7 @@ def size(payload, text):
                          'isError': False}) + 1024
 
 
-def snapshot(vehicles, principal, args, reader):
+def snapshot(store, principal, args, reader):
     def read(target):
         budget = Budget()
         try:
@@ -218,7 +219,7 @@ def snapshot(vehicles, principal, args, reader):
                 return ToolError(Error(error.details['code']))
             return ToolError(Error.NOT_READY)
 
-    result = vehicles.with_local(args['vehicle_id'], read) if 'vehicle_id' in args else read(None)
+    result = Vehicles(store).with_local(args['vehicle_id'], read) if 'vehicle_id' in args else read(None)
     if isinstance(result, ToolError):
         raise result
     payload, continuation = result
@@ -292,6 +293,6 @@ def _prices(request):
                                        total_kwh=round(sum(billed), 2) if billed else None)
 
 
-def invoke(vehicles, principal, arguments):
+def invoke(app, scope, principal, arguments):
     validate(DEFINITION, principal, arguments)
-    return snapshot(vehicles, principal, arguments, _prices)
+    return snapshot(app.store, principal, arguments, _prices)

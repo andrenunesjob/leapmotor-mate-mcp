@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from dataclasses import replace
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -34,8 +35,8 @@ def history(native, tmp_path, monkeypatch):
         UPDATE charges SET gross_kwh=12 WHERE id=1;
     ''')
     monkeypatch.setattr(db_reader, 'DB_PATH', str(path))
-    vehicles = Vehicles(Store(tmp_path / 'policy'))
-    rows, _ = vehicles.list()
+    app = SimpleNamespace(store=Store(tmp_path / 'policy'))
+    rows, _ = Vehicles(app.store).list()
     native.cloud.calls.clear()
     principal = Principal('test', 'fixture', frozenset({'read'}), False)
     conn.execute("UPDATE settings SET value='SYNTHETIC_B' WHERE key='active_vehicle_vin'")
@@ -45,7 +46,7 @@ def history(native, tmp_path, monkeypatch):
         args = {'view': view, **kw}
         if view not in ('config', 'import_template'):
             args.setdefault('vehicle_id', rows[0]['vehicle_id'])
-        payload, text = module.invoke(vehicles, replace(principal, scopes=principal.scopes.union(scopes)), args)
+        payload, text = module.invoke(app, {}, replace(principal, scopes=principal.scopes.union(scopes)), args)
         jsonschema.Draft202012Validator(module.DEFINITION.outputSchema).validate(payload)
         assert len(text) < 200 and 'foreign' not in json.dumps([payload, text])
         return payload

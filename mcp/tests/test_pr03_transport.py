@@ -1,52 +1,16 @@
-"""Offline SDK contract tests. CTO registration is a separate integration gate."""
+"""Exercise all history views through authenticated production dispatch."""
 import json
 
-import anyio
 import jsonschema
 import pytest
-from mcp import types
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_pr01_transport import _handshake, _post, _result
 from test_pr03_trips import drives, history, native
 
-from mate_mcp.catalog import CATALOG
 from mate_mcp.entry import ForkApp
-from mate_mcp.results import ToolError
-from mate_mcp.server import result
 from mate_mcp.tokens import create_token
 from mate_mcp.tools import mate_get_charges as charges, mate_get_prices as prices, mate_get_trips as trips
-from mate_mcp.vehicles import Vehicles
-
-
-TOOLS = {t.DEFINITION.name: t for t in (trips, charges, prices)}
-
-
-def _fixture_dispatch(server):
-    """Test-only SDK handlers until coordinator activation. Never replace enabled dispatch."""
-    if any(CATALOG[name].implemented for name in TOOLS):
-        return
-
-    async def listing(request):
-        response = await server._list(request)
-        if not server.app.authorize_context(server.request_context.request.scope)[0].probe:
-            response.root.tools.extend(t.DEFINITION for t in TOOLS.values())
-        return response
-
-    async def invoke(request):
-        config, principal = server.app.authorize_context(server.request_context.request.scope)
-        module = TOOLS.get(request.params.name)
-        if config.probe or module is None:
-            return await server._call(request)
-        try:
-            data, text = await anyio.to_thread.run_sync(module.invoke, Vehicles(server.app.store),
-                                                       principal, request.params.arguments or {})
-            return types.ServerResult(result(data, text=text))
-        except ToolError as error:
-            return types.ServerResult(result(error.details, error=True))
-
-    server.request_handlers[types.ListToolsRequest] = listing
-    server.request_handlers[types.CallToolRequest] = invoke
 
 
 @pytest.fixture
@@ -55,7 +19,6 @@ def wire(drives, tmp_path):
     directory = tmp_path / 'policy'
     config = directory / 'config.toml'
     app = ForkApp(Starlette(), directory, list_vehicles=lambda: pytest.fail('active membership refresh'))
-    _fixture_dispatch(app.server)
     sessions = {}
     with TestClient(app, base_url='http://mate.test') as client:
         assert client.get('/mcp').status_code == 404

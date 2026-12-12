@@ -250,5 +250,5 @@ def _trips(req):
                       partial(mate.trips_day_totals, charge_ids=charge_ids))
 
 
-def invoke(vehicles, principal, arguments):
-    return snapshot(vehicles, principal, normalize(DEFINITION, principal, arguments), _trips)
+def invoke(app, scope, principal, arguments):
+    return snapshot(app.store, principal, normalize(DEFINITION, principal, arguments), _trips)
