@@ -6290,6 +6290,10 @@ def get_trips(limit: int = 500, since: str | None = None, until: str | None = No
     cloud_ids = _cloud_trip_ids(db)
     gps_ids = {r[0] for r in db.execute(
         "SELECT DISTINCT trip_id FROM trip_positions WHERE latitude IS NOT NULL AND longitude IS NOT NULL")}
+    return _select_ev_energy(_trip_cards(db, rows, kids, _fuel_rate_at, _cloud_fuel, cloud_ids, gps_ids))
+
+
+def _trip_cards(db, rows, kids, _fuel_rate_at, _cloud_fuel, cloud_ids, gps_ids):
     out = []
     for r in rows:
         kids_r = kids.get(r["id"], [])
@@ -6326,7 +6330,7 @@ def get_trips(limit: int = 500, since: str | None = None, until: str | None = No
         # costs a dict lookup, not a cloud call.
         td.update(_reev_trip_elec(td.get("ec_kwh"), td.get("distance_km"), td.get("engine_ran")))
         out.append(td)
-    return _select_ev_energy(out)
+    return out
 
 
 def _t975(dof: int) -> float:
@@ -7234,7 +7238,7 @@ def _prepared_trips(trips: list[dict]) -> list[dict]:
     return _clear_cloud_pending(out)
 
 
-def _localized_trips(trips: list[dict]) -> list[dict]:
+def _localized_trips(trips: list[dict], *, rates=None) -> list[dict]:
     """_prepared_trips() plus `cost`, shared by the Trips calendar, search, Statistics and the Monthly
     Report: the electric cost of the trip, priced the SAME way the trip detail prices it so every page
     agrees. On a REEV that is the depleting PAID STOCK (reev_trip_electric_cost, generator kWh free); on
@@ -7243,8 +7247,7 @@ def _localized_trips(trips: list[dict]) -> list[dict]:
     trips = list(trips)                                        # read twice: for its UTC starts, then prepared
     utc_start = {id(t): t.get("started_at") for t in trips}   # the rate is looked up in UTC, as stored
     out = _prepared_trips(trips)
-    rate_at = _trip_blended_rate_fn()
-    reev_costs = _reev_electric_cost_by_trip()   # {} on a BEV → the BEV branch below runs unchanged
+    rate_at, reev_costs = rates if rates is not None else (_trip_blended_rate_fn(), _reev_electric_cost_by_trip())
     for t in out:
         if reev_costs:
             # REEV: the electric cost from the depleting PAID STOCK the trip detail uses, so list,
@@ -7362,16 +7365,16 @@ def trips_totals(trips: list[dict]) -> dict:
     return _totals_seal(node)
 
 
-def trips_day_totals(trips: list[dict]) -> dict:
+def trips_day_totals(trips: list[dict], *, charge_ids=None) -> dict:
     """The day drawer's heading: `trips_totals` plus the battery the day's trips used. One function
     for both routes that render the drawer, so the heading cannot differ between them."""
     node = trips_totals(trips)
-    node.update(_day_battery(trips))
+    node.update(_day_battery(trips, charge_ids))
     node.update(_day_drive_time(trips))
     return node
 
 
-def _day_battery(trips: list[dict]) -> dict:
+def _day_battery(trips: list[dict], charge_ids=None) -> dict:
     """Battery over a day of localized trips: first start → last end when nothing charged between
     them, else the trips' change beside the charges'. Any reading missing → no figure."""
     out = {"soc_from": None, "soc_to": None, "soc_trips": None, "soc_charges": None}
@@ -7384,9 +7387,11 @@ def _day_battery(trips: list[dict]) -> dict:
     # Up to the last trip's start: nothing charges while it drives, and its end may be on the car's clock.
     # julianday, not text: trips arrive in local time with an offset, charges are stored in UTC.
     charges = _get().execute(
-        "SELECT start_soc, end_soc FROM charges WHERE vehicle_id = COALESCE(?, vehicle_id) "
+        "SELECT id, start_soc, end_soc FROM charges WHERE vehicle_id = COALESCE(?, vehicle_id) "
         "AND ended_at IS NOT NULL AND julianday(started_at) BETWEEN julianday(?) AND julianday(?)",
         (_current_vehicle_id(), first["started_at"], last["started_at"])).fetchall()
+    if charge_ids is not None:
+        charges = [c for c in charges if c['id'] in charge_ids]
     if not charges:
         if first.get("start_soc") is not None and last.get("end_soc") is not None:
             out.update(soc_from=first["start_soc"], soc_to=last["end_soc"])
@@ -7695,7 +7700,7 @@ def get_first_trip_ts() -> Optional[int]:
     return int(dt.timestamp()) if dt else None
 
 
-def _wac_blend(charges) -> Optional[float]:
+def _wac_blend(charges, *, initial=None) -> Optional[float]:
     """Weighted-average-cost blended €/kWh of the battery after a chronological list of PRICED
     charges (GitHub #53). Pure (no DB) so it's simulation/unit-testable: each item is a dict with
     start_soc, end_soc, cost, ac_energy_kwh, location_type, energy_added_kwh.
@@ -7730,7 +7735,7 @@ def _wac_blend(charges) -> Optional[float]:
     owner typed from its display). This one divides by what reached the battery, because that is
     what a trip consumes.
     """
-    p = None
+    p = initial
     for c in charges:
         ss, es = c.get("start_soc"), c.get("end_soc")
         if ss is None or es is None or es <= 0 or es <= ss:
@@ -7778,6 +7783,10 @@ def _priced_charge_groups(vehicle_id: int, extra_sql: str = "", params: tuple = 
     rows = [dict(r) for r in db.execute(
         f"SELECT {', '.join(campi)} FROM charges WHERE vehicle_id = ? AND ended_at IS NOT NULL "
         f"{extra_sql} ORDER BY ended_at", (vehicle_id, *params)).fetchall()]
+    return _compose_priced(rows, unite)
+
+
+def _compose_priced(rows, unite=True):
     if not unite:
         return [r for r in rows
                 if r.get("cost") is not None and (r.get("energy_added_kwh") or 0) > 0]
@@ -7880,16 +7889,18 @@ def _reev_stock_rows(vehicle_id) -> list[dict]:
     # faceva entrare nella scorta il costo INTERO con i kWh di UN pezzo solo. Gli euro tornavano
     # comunque (la scorta li consuma tutti) ma i primi prelievi venivano pagati troppo e i kWh
     # comprati dei pezzi scartati finivano contati come energia gratis del generatore.
-    charges = [{"ts": g["ended_at"], "kwh": g["energy_added_kwh"], "cost": g["cost"],
-                "start_soc": g["start_soc"]}
-               for g in _priced_charge_groups(vehicle_id)]
+    groups = _priced_charge_groups(vehicle_id)
     trips = db.execute(
         "SELECT id, ended_at ts, ec_kwh, ec_stable, start_soc, end_soc FROM trips "
         "WHERE vehicle_id = COALESCE(?, vehicle_id) AND ended_at IS NOT NULL AND merged_into_id IS NULL",
         (vehicle_id,)).fetchall()
 
-    events = [{"kind": "charge", "ts": r["ts"], "kwh": r["kwh"], "cost": r["cost"],
-               "start_soc": r["start_soc"]} for r in charges]
+    return _stock_from_history(groups, trips, cap)
+
+
+def _stock_from_history(groups, trips, cap):
+    events = [{"kind": "charge", "ts": g["ended_at"], "kwh": g["energy_added_kwh"], "cost": g["cost"],
+               "start_soc": g["start_soc"]} for g in groups]
     for r in trips:
         if r["ec_kwh"] and r["ec_stable"]:
             draw = r["ec_kwh"]
@@ -7944,7 +7955,7 @@ def _reev_electric_cost_by_trip() -> dict:
             if row.get("id") is not None}
 
 
-def _fuel_wac_blend(purchases, tank_l: float = _REEV_TANK_L) -> Optional[float]:
+def _fuel_wac_blend(purchases, tank_l: float = _REEV_TANK_L, *, initial=None) -> Optional[float]:
     """Weighted-average-cost blended €/L of the tank after a chronological list of refuels — the FUEL
     twin of _wac_blend (#53). Pure (no DB) so it's simulation/unit-testable — hence `tank_l` as an
     argument rather than a lookup. Each item is a dict with fuel_before_pct (tank % just before this
@@ -7960,7 +7971,7 @@ def _fuel_wac_blend(purchases, tank_l: float = _REEV_TANK_L) -> Optional[float]:
     its own €/L (pre-existing fuel is valued at the first thing we can price). A refuel whose residual
     is unknown (fuel_before_pct=None — e.g. no car data before it) can't weight the mix → it only
     bootstraps if it's the first, else carries the blend forward unchanged."""
-    p = None
+    p = initial
     for pur in purchases:
         rate = pur.get("price_per_l")
         liters = pur.get("liters")
@@ -8056,7 +8067,7 @@ def get_adjacent_trips(trip_id: int) -> dict:
             "next_id": next_row["id"] if next_row else None}
 
 
-def _trip_stop_charges(db, vehicle_id, raw_ended_at) -> list[dict]:
+def _trip_stop_charges(db, vehicle_id, raw_ended_at, *, allowed=None) -> list[dict]:
     """Charges during the stop right after a trip ends — what the trip's own map marks
     alongside the start/end flags. A charge belongs to THIS trip's stop if it started at/after
     the trip's end and before the next top-level trip started: nowhere else the car could have
@@ -8084,9 +8095,11 @@ def _trip_stop_charges(db, vehicle_id, raw_ended_at) -> list[dict]:
         q += " AND started_at < ?"
         params.append(hi)
     q += " ORDER BY started_at"
-    home = _learned_wallbox_location(vehicle_id)
+    home = _learned_wallbox_location(vehicle_id, allowed=allowed)
     out = []
     for r in db.execute(q, params).fetchall():
+        if allowed is not None and r['id'] not in allowed:
+            continue
         c = dict(r)
         # `not lat or not lon`, the SAME guard get_charging_stations uses — and it is the falsy
         # test on purpose: a charge the car reported with no GPS fix is stored as 0,0, which is
@@ -8100,7 +8113,7 @@ def _trip_stop_charges(db, vehicle_id, raw_ended_at) -> list[dict]:
     return out
 
 
-def get_trip_detail(trip_id: int) -> Optional[dict]:
+def get_trip_detail(trip_id: int, *, history=None) -> Optional[dict]:
     db = _get()
     row = db.execute("SELECT * FROM trips WHERE id = ? AND vehicle_id = COALESCE(?, vehicle_id)",
                      (trip_id, _current_vehicle_id())).fetchone()
@@ -8132,7 +8145,7 @@ def get_trip_detail(trip_id: int) -> Optional[dict]:
     # would break that alignment.
     route_segments = _split_track_gaps(positions)
     trip_d = _trip_group_stats(dict(trip), children)
-    _trip_display_source(trip_d, seg_ids, _cloud_trip_ids(db),
+    _trip_display_source(trip_d, seg_ids, _cloud_trip_ids(db) if history is None else history.links,
                          set(seg_ids) if any(p.get("latitude") is not None and p.get("longitude") is not None
                                              for p in positions) else set())
     trip_d["route_segments"] = route_segments
@@ -8161,7 +8174,9 @@ def get_trip_detail(trip_id: int) -> Optional[dict]:
                               if elapsed is not None else None)
     # The charge(s) at THIS trip's destination — read before ended_at below is overwritten
     # with its localized form, since trips.started_at in the DB is stored raw/UTC like it is.
-    trip_d["charges"] = _trip_stop_charges(db, trip["vehicle_id"], trip_d.get("ended_at"))
+    if history is None or history.location:
+        trip_d["charges"] = _trip_stop_charges(db, trip["vehicle_id"], trip_d.get("ended_at"),
+                                              allowed=None if history is None else history.charge_ids)
     trip_d["started_at"] = _local_iso(trip_d.get("started_at"))
     trip_d["ended_at"] = _local_iso(trip_d.get("ended_at"))
     # #279: the later pieces' notes print their times with the same [11:16] slice as the header, so
@@ -8244,7 +8259,10 @@ def get_trip_detail(trip_id: int) -> Optional[dict]:
     # Energy consumed = efficiency × distance / 100 (consistent with the stored efficiency).
     eff = trip_d.get("efficiency_kwh_100km")
     dist = trip_d.get("distance_km") or 0
-    _select_ev_energy([trip_d])
+    if history is None:
+        _select_ev_energy([trip_d])
+    else:
+        history.select_energy([trip_d])
     trip_d["energy_kwh"] = (trip_d["energy_kwh"] if trip_d.get("energy_source") else (round(eff * dist / 100, 2) if (eff and dist) else None))
     # D#512 — the same split the trip's row shows, from the readings this page already holds.
     trip_d["energy_split"] = (None if trip_d.get("efficiency_kwh_100km") is None or is_reev_car() else
@@ -8295,7 +8313,7 @@ def get_trip_detail(trip_id: int) -> Optional[dict]:
     # looks up, so the two pages cannot answer differently (the defect the block above describes).
     trip_d.update(_reev_trip_fuel(_fs, _fe, dist, _feng,
                                   trip_d.get("fuel_start_l"), trip_d.get("fuel_end_l"),
-                                  cloud_l=_cloud_fuel_index().get(trip["id"])))
+                                  cloud_l=(_cloud_fuel_index() if history is None else history.fuel).get(trip["id"])))
     # REEV Phase D — the electric counterpart, from the metered getEC (driverEC) not ΔSoC. Shown
     # research-only next to the fuel so REEV testers can validate it against the car's own dashboard
     # before we ever promote it to the headline efficiency (see _reev_trip_elec).
@@ -8306,7 +8324,8 @@ def get_trip_detail(trip_id: int) -> Optional[dict]:
     trip_d["fuel_cost"] = None
     trip_d["fuel_price_per_l"] = None
     if trip_d.get("fuel_used_l"):
-        _fp = fuel_blended_price_at(trip["vehicle_id"], trip["started_at"])
+        fuel_rate = fuel_blended_price_at if history is None else history.fuel_rate
+        _fp = fuel_rate(trip["vehicle_id"], trip["started_at"])
         if _fp and _fp > 0:
             trip_d["fuel_price_per_l"] = round(_fp, 3)
             trip_d["fuel_cost"] = round(trip_d["fuel_used_l"] * _fp, 2)
@@ -8325,7 +8344,8 @@ def get_trip_detail(trip_id: int) -> Optional[dict]:
     # here it erases it. `is None` is the only "unknown" (no priced charge yet); negatives can't
     # reach here, `_wac_blend` drops them.
     if trip_d["energy_kwh"] is not None:
-        rate = blended_price_at(trip["vehicle_id"], trip["started_at"])
+        rate = (blended_price_at(trip["vehicle_id"], trip["started_at"]) if history is None
+                else history.detail_rate)
         if rate is not None and rate >= 0:
             trip_d["cost_per_kwh"] = round(rate, 4)
             trip_d["cost"] = round(trip_d["energy_kwh"] * rate, 2)
@@ -8336,7 +8356,8 @@ def get_trip_detail(trip_id: int) -> Optional[dict]:
     # the paid stock, which depletes and can run out — see reev_trip_electric_cost. Replaces both
     # numbers rather than adding a third: the electric line of a trip has one right answer.
     trip_d["paid_kwh"] = trip_d["free_kwh"] = None
-    _stock = reev_trip_electric_cost(trip["vehicle_id"], trip["id"])
+    _stock = (reev_trip_electric_cost(trip["vehicle_id"], trip["id"]) if history is None
+              else history.stock.get(trip["id"]))
     if _stock is not None and _stock["draw_kwh"] > 0:
         trip_d["paid_kwh"], trip_d["free_kwh"] = _stock["paid_kwh"], _stock["free_kwh"]
         trip_d["cost"] = round(_stock["cost"], 2)
@@ -8451,7 +8472,8 @@ def _jaccard(a: set, b: set) -> float:
     return inter / union if union else 0.0
 
 
-def get_similar_trips(trip_id: int, overlap_threshold: float = _SIMILAR_TRIP_OVERLAP_THRESHOLD) -> list[dict]:
+def get_similar_trips(trip_id: int, overlap_threshold: float = _SIMILAR_TRIP_OVERLAP_THRESHOLD,
+                      *, allowed=None) -> list[dict]:
     """Other trips on the SAME route as `trip_id` — same direction only (start≈start,
     end≈end); a return trip is deliberately a SEPARATE group by default, since consumption
     and traffic often differ by direction (e.g. one leg uphill, the other downhill). Two
@@ -8500,6 +8522,8 @@ def get_similar_trips(trip_id: int, overlap_threshold: float = _SIMILAR_TRIP_OVE
     out = []
     for c in candidates:
         c = dict(c)
+        if allowed is not None and c['id'] not in allowed:
+            continue
         overlap = _jaccard(my_cells, _route_geohash_cells(db, c["id"]))
         if overlap < overlap_threshold:
             continue
@@ -12797,15 +12821,17 @@ _WB_HOME_MIN_KWH = 2.0
 _WB_HOME_MIN_SAMPLES = 2
 
 
-def _learned_wallbox_location(vehicle_id):
+def _learned_wallbox_location(vehicle_id, *, allowed=None):
     """Median lat/lon of charges where the wallbox measured > _WB_HOME_MIN_KWH (rules out standby
     creep). None until _WB_HOME_MIN_SAMPLES such charges exist — a fresh install has no signal yet."""
     db = _get()
     rows = db.execute(
-        "SELECT latitude, longitude FROM charges "
+        "SELECT id, latitude, longitude FROM charges "
         "WHERE vehicle_id = COALESCE(?, vehicle_id) AND latitude IS NOT NULL AND longitude IS NOT NULL "
         "AND COALESCE(ac_energy_kwh, 0) > ?",
         (vehicle_id, _WB_HOME_MIN_KWH)).fetchall()
+    if allowed is not None:
+        rows = [r for r in rows if r['id'] in allowed]
     if len(rows) < _WB_HOME_MIN_SAMPLES:
         return None
     lats = sorted(r["latitude"] for r in rows)
@@ -12852,6 +12878,10 @@ def get_charging_stations(min_sessions: int = 1, top_n: Optional[int] = 15, rece
     Home charging already has its own bubble via get_frequent_places."""
     charges = get_charges(limit=1_000_000)
     home = _learned_wallbox_location(_current_vehicle_id())
+    return _station_clusters(charges, home, min_sessions, top_n, recent_n)
+
+
+def _station_clusters(charges, home, min_sessions, top_n, recent_n):
     buckets: dict[tuple, dict] = {}
     for c in charges:
         lat, lon = c.get("latitude"), c.get("longitude")
