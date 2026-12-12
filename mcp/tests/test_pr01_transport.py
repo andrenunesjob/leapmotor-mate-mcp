@@ -102,9 +102,11 @@ def test_exact_route_and_policy_reload(transport):
     assert _post(client, {**headers, "Origin": "https://else.test"}, "tools/list").status_code == 403
     assert _post(client, {**headers, "Host": "else.test"}, "tools/list").status_code == 403
     tools = _result(_post(client, {**headers, "Origin": "https://mate.test"}, "tools/list"))["tools"]
-    assert [t["name"] for t in tools] == ["mate_list_vehicles"]
-    tool, = tools
-    assert tool["annotations"] == {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
+    from mate_mcp.catalog import CATALOG
+
+    assert [t["name"] for t in tools] == [t.name for t in CATALOG.values() if t.implemented and t.scope == "read"]
+    tool = next(t for t in tools if t["name"] == "mate_list_vehicles")
+    assert tool["annotations"] == {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
     assert tool["inputSchema"] == {"type": "object", "properties": {}, "additionalProperties": False}
     Draft202012Validator.check_schema(tool["outputSchema"])
     reply = _result(_post(client, headers, "tools/call", params={"name": "mate_list_vehicles", "arguments": {}}))
@@ -136,7 +138,7 @@ def test_transport_rechecks_token_scope_input_and_policy_before_adapter(transpor
     response = _post(client, headers, "tools/call", params={"name": "mate_list_vehicles", "arguments": {"unexpected": True}})
     assert _result(response)["isError"] is True
     assert _result(response)["structuredContent"] == {"code": "invalid_argument"}
-    response = _post(client, headers, "tools/call", params={"name": "mate_get_vehicle"})
+    response = _post(client, headers, "tools/call", params={"name": "mate_unknown_tool"})
     assert _result(response)["structuredContent"] == {"code": "not_found"}
     _, another = create_token(store, "second", {"edit"})
     assert _post(client, {**headers, "Authorization": f"Bearer {another}"}, "tools/list").status_code == 404
