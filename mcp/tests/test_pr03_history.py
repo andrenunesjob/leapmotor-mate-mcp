@@ -50,6 +50,7 @@ def history(native, tmp_path, monkeypatch):
         assert len(text) < 200 and 'foreign' not in json.dumps([payload, text])
         return payload
 
+    call.vehicle_id = rows[0]['vehicle_id']
     yield conn, call
     assert not native.cloud.calls
     conn.close()

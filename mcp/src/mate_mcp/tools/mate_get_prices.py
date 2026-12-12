@@ -2,9 +2,10 @@
 import json
 import math
 import sqlite3
-from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from itertools import batched
+from weakref import WeakSet
 from zoneinfo import ZoneInfo
 
 import db_reader as mate
@@ -20,7 +21,8 @@ NUMBER = {'type': ['number', 'null']}
 BOOL = {'type': 'boolean'}
 ID = {'type': 'integer', 'minimum': 1, 'maximum': 2**63 - 1}
 VEHICLE = {'vehicle_id': {'type': 'string', 'pattern': '^v_[a-f0-9]{32}$'}}
-DATES = dict.fromkeys(('date_from', 'date_to'), {'type': 'string', 'format': 'date', 'maxLength': 10})
+DATES = dict.fromkeys(('date_from', 'date_to'), {'type': 'string', 'format': 'date', 'maxLength': 10,
+                                               'pattern': '^(?!000[01]-|9999-)[0-9]{4}-[0-9]{2}-[0-9]{2}$'})
 MAX_BYTES = 2_000_000
 
 
@@ -71,6 +73,7 @@ class Budget:
     visits: int = 100_000
     steps: int = 2_000_000
     exhausted: bool = False
+    cursors: WeakSet = field(default_factory=WeakSet)
 
     def step(self):
         self.steps -= 100
@@ -97,7 +100,7 @@ def validate(tool, principal, args):
             raise ToolError(Error.INVALID_ARGUMENT)
         if key.endswith('_max') and value < args.get(key[:-3] + 'min', value):
             raise ToolError(Error.INVALID_ARGUMENT)
-    if args.get('date_to', '9999-12-31') < args.get('date_from', ''):
+    if args.get('date_to', '9999-12-31') <= args.get('date_from', ''):
         raise ToolError(Error.INVALID_ARGUMENT)
 
 
@@ -141,10 +144,14 @@ class Read:
             # Keep groups with an early child even when their parent is outside the period.
             if history and (self.lo or self.hi) or before:
                 terms, bounds = [], []
-                for op, value in [('>=', self.lo if history else None), ('<', self.hi if history else None), ('<=', before)]:
+                for op, value in [('>=', self.lo if history else None), ('<', self.hi if history else None)]:
                     if value:
                         terms.append(f'julianday(started_at) {op} julianday(?)')
                         bounds.append(value)
+                if before:
+                    # Billing depends on the end, even for undated starts. SoC windows use the start.
+                    terms.append('(ended_at <= ? OR julianday(started_at) <= julianday(?))')
+                    bounds.extend((before, before))
                 match = ' AND '.join(terms)
                 if undated:
                     match = f'({match}) OR julianday(started_at) IS NULL'
@@ -181,10 +188,18 @@ class Read:
         return pair
 
 
+def encoded_size(value):
+    try:
+        return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
+    except ValueError:
+        # A non-finite stored measurement is not a JSON number.
+        raise ToolError(Error.NOT_READY) from None
+
+
 def size(payload, text):
     # Include the SDK result and reserve room for the JSON-RPC envelope.
-    return len(json.dumps({'structuredContent': payload, 'content': [{'type': 'text', 'text': text}],
-                           'isError': False}, ensure_ascii=False, allow_nan=False).encode()) + 1024
+    return encoded_size({'structuredContent': payload, 'content': [{'type': 'text', 'text': text}],
+                         'isError': False}) + 1024
 
 
 def snapshot(vehicles, principal, args, reader):
@@ -223,27 +238,45 @@ def fallback(payload):
 COVERAGE = {**fields('total_kwh battery_kwh total_cost priced_kwh avg_price priced_count total_count'), 'partial': BOOL}
 CONFIG = {'prices': obj(dict.fromkeys(mate.PRICE_KEYS.values(), NUMBER)),
           'modes': obj(dict.fromkeys(mate.PRICE_KEYS, STRING)), 'method': STRING,
-          'bands': array(obj({'start': STRING, 'end': STRING, 'prices': obj(dict.fromkeys(mate.PRICE_KEYS, NUMBER))})),
+          'bands': array(obj({'start': STRING, 'end': STRING,
+                              'days': array({'type': 'integer', 'minimum': 0, 'maximum': 6}),
+                              'prices': obj(dict.fromkeys(mate.PRICE_KEYS, NUMBER))})),
           'dynamic_price_entity': STRING, 'custom_kwh_entity': STRING, 'home_charges_default': BOOL, 'wallbox_auto_home': BOOL}
 DEFINITION = definition('mate_get_prices', 'Saved instance tariffs or billed coverage for one car. Local date_to is exclusive.',
                         {'config': ({}, {}), 'coverage': (VEHICLE, DATES)},
                         {'config': {'config': obj(CONFIG)}, 'coverage': {'coverage': obj(COVERAGE)}})
 
 
+def _band(band):
+    if not isinstance(band, dict) or not isinstance(band.get('prices'), dict):
+        raise ToolError(Error.NOT_READY)
+    days = band.get('days')
+    return {'start': band.get('start'), 'end': band.get('end'),
+            'days': days if isinstance(days, list) and days else list(range(7)),
+            'prices': project(band['prices'], mate.PRICE_KEYS)}
+
+
 def _prices(request):
     if request.target is None:
         cfg = mate.get_cost_config()
         prices = {k: mate.get_setting(k) for k in mate.PRICE_KEYS.values()}
-        request.payload['config'] = {
-            'prices': {k: float(v) if v else None for k, v in prices.items()},
+        request.budget.visit(len(cfg['bands']))
+        try:
+            flat = {k: float(v) if v else None for k, v in prices.items()}
+        except ValueError:
+            raise ToolError(Error.NOT_READY) from None
+        config = {
+            'prices': flat,
             'modes': cfg['modes'], 'method': cfg['method'],
-            'bands': [{'start': b['start'], 'end': b['end'], 'prices': project(b['prices'], mate.PRICE_KEYS)}
-                      for b in cfg['bands']],
+            'bands': [_band(b) for b in cfg['bands']],
             'dynamic_price_entity': mate.get_dynamic_price_entity_for('HOME'),
             'custom_kwh_entity': mate.get_custom_kwh_entity_for('HOME'),
             'home_charges_default': mate.get_setting('home_charges_default') == '1',
             'wallbox_auto_home': mate.get_setting('wallbox_auto_home') == '1',
         }
+        if not jsonschema.Draft202012Validator(obj(CONFIG)).is_valid(config):
+            raise ToolError(Error.NOT_READY)
+        request.payload['config'] = config
         return
     groups = [mate._charge_group_stats(*pair) for pair in request.groups('charges')]
     billed = [mate._billed_kwh(g) for g in groups]

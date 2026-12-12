@@ -172,6 +172,39 @@ def test_map_excludes_singletons_and_matches_native_track_order(drives):
     assert call(trips, 'map', scopes=['location'])['tracks'] == expected
 
 
+def test_cached_measurements_respect_car_and_ambiguous_neighbors(drives, monkeypatch):
+    from datetime import datetime
+    db, call = drives
+    db.execute('CREATE TABLE api_lab_cloud_history_records(kind TEXT, payload_json TEXT)')
+    start, end = db.execute('SELECT started_at, ended_at FROM trips WHERE id=3').fetchone()
+    record = dict(vin='SYNTHETIC_B', routeStartTs=int(datetime.fromisoformat(start).timestamp()*1000),
+                  routeEndTs=int(datetime.fromisoformat(end).timestamp()*1000), totalMileage=15, totalEnergy=2.5)
+    db.execute("INSERT INTO api_lab_cloud_history_records VALUES ('mileage',?)", (json.dumps(record),))
+    db.commit()
+    # One trip and two preceding charge groups suffice without an owned measurement.
+    with monkeypatch.context() as m:
+        m.setattr(prices, 'Budget', partial(prices.Budget, groups=3))
+        assert call(trips, 'detail', trip_id=3)['trip']['energy_source'] != 'cloud'
+    db.execute("INSERT INTO api_lab_cloud_history_records VALUES ('mileage',?)",
+               (json.dumps(dict(record, vin='SYNTHETIC_A')),))
+    db.commit()
+    trip = call(trips, 'detail', trip_id=3)['trip']
+    assert trip['energy_source'] == 'cloud' and trip['energy_kwh'] == 2.5
+    db.execute('INSERT INTO trips(vehicle_id,started_at,ended_at,distance_km) VALUES (1,?,?,15)', (start, end))
+    db.commit()
+    assert call(trips, 'detail', trip_id=3)['trip']['energy_source'] != 'cloud'
+
+
+def test_legacy_charge_with_readable_end_still_prices_trip(drives):
+    import db_reader as mate
+    db, call = drives
+    db.execute("UPDATE charges SET started_at='unknown',cost=4 WHERE id=3")
+    db.commit()
+    with mate.vehicle_scope(1):
+        expected = mate.get_trip_detail(3)
+    assert call(trips, 'detail', trip_id=3)['trip']['cost_per_kwh'] == expected['cost_per_kwh']
+
+
 def test_similar_resampling_shares_the_request_budget(drives, monkeypatch):
     db, call = drives
     db.executescript('''UPDATE trips SET start_lat=30,start_lon=2,end_lat=31,end_lon=3 WHERE id=3;
@@ -180,3 +213,66 @@ def test_similar_resampling_shares_the_request_budget(drives, monkeypatch):
     monkeypatch.setattr(prices, 'Budget', partial(prices.Budget, visits=150))
     with pytest.raises(ToolError, match='invalid_argument'):
         call(trips, 'similar', trip_id=3, scopes=['location'])
+
+
+@pytest.mark.parametrize('bad', [{'date_to': '2026-02-29'}, {'date_from': '20260701'},
+                                 {'date_from': '2026-07-04', 'date_to': '2026-07-04'},
+                                 {'date_to': '0001-01-01'}, {'limit': 201}, {'limit': 1.0}])
+def test_invalid_dates_and_limits_fail_before_reading(drives, monkeypatch, bad):
+    import db_reader as mate
+    _, call = drives
+    monkeypatch.setattr(mate, 'history_snapshot', lambda *_: pytest.fail('invalid query reached snapshot'))
+    with pytest.raises(ToolError, match='invalid_argument'):
+        call(charges, 'list', **bad)
+
+
+def test_station_and_sparse_pages_use_whole_population(drives):
+    db, call = drives
+    db.executemany('''INSERT INTO charges(vehicle_id,started_at,ended_at,latitude,longitude,note,cost)
+                      VALUES (1,'2026-07-04T12:00:00Z','2026-07-04T12:10:00Z',2,3,?,0)''',
+                   [('rare' if i % 100 == 0 else None,) for i in range(500)])
+    db.commit()
+    with pytest.raises(ToolError, match='forbidden'):
+        call(charges, 'search', station='2,3')
+    args = dict(scopes=['location', 'record_text'], station='2,3')
+    first = call(charges, 'search', **args)
+    assert first['search_total']['count'] == 501 and len(first['items']) == 50
+    assert call(trips, 'map', scopes=['location'])['stations'][0]['sessions'] == 501
+    assert call(charges, 'calendar', year=2026, month=7, **args)['total']['count'] == 501
+    match = call(charges, 'search', **args, text='rare', limit=2)
+    assert match['search_total']['count'] == 5
+    assert [r['id'] for r in match['items']] == [406, 306]
+    with pytest.raises(ToolError, match='invalid_argument'):
+        call(charges, 'list', cursor=first['cursor'], **args)
+
+
+def test_merged_trip_start_drives_history_and_rate(drives):
+    import db_reader as mate
+    db, call = drives
+    db.executescript('''UPDATE trips SET merged_into_id=NULL WHERE id=2;
+        UPDATE trips SET merged_into_id=2 WHERE id=1;
+        UPDATE trips SET started_at='2026-07-03T09:00:00+00:00',ended_at='2026-07-03T09:15:00+00:00' WHERE id=2;
+        UPDATE charges SET cost=0.5 WHERE id=3;''')
+    with mate.vehicle_scope(1):
+        rows = mate.get_trips_calendar_day(2026, 7, 2)
+        expected = mate.trips_day_totals(rows)
+    assert call(trips, 'calendar', year=2026, month=7, day=2)['totals'] == expected
+
+
+def test_native_picker_and_group_override(drives):
+    import db_reader as mate
+    db, call = drives
+    db.executescript('''INSERT INTO charging_places(vehicle_id,name,latitude,longitude,radius_m,rate,enabled) VALUES
+        (1,'aaa',4,5,50,.3,0),(1,'BBB',6,7,50,.4,1);
+        UPDATE charges SET location_type='HOME',ac_energy_kwh=13,gross_kwh_from=1 WHERE id=1;
+        UPDATE charges SET gross_kwh_from=1 WHERE id=2;''')
+    with mate.vehicle_scope(1):
+        options = mate.charging_places_context()['charging_places']
+    result = call(charges, 'places', scopes=['location'], charge_id=1)
+    assert [p['name'] for p in result['places']] == [p['name'] for p in options]
+    assert result['charge']['billed_kwh'] == 12
+    assert [p['override_id'] for p in result['charge']['pieces']] == [1, 1]
+    db.execute("UPDATE charges SET location_type='HOME',ac_energy_kwh=6 WHERE id=2")
+    db.commit()
+    charge = call(charges, 'detail', charge_id=1)['charge']
+    assert charge['billed_kwh'] == 19 and [p['basis'] for p in charge['pieces']] == ['meter', 'meter']

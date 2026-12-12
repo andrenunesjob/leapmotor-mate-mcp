@@ -2,7 +2,7 @@
 import json
 from bisect import bisect_right
 from functools import partial
-from itertools import batched
+from itertools import batched, chain
 
 import db_reader as mate
 import trip_energy
@@ -10,7 +10,7 @@ import trip_energy
 from .mate_get_charges import (COUNTS, DAYS, PAGE, PERIOD, QUERY, TIMES, WINDOW, collection,
                                labels, matches, normalize, page, pages, sample_indices)
 from .mate_get_prices import (BOOL, DATES, ID, NUMBER, STRING, TEXT, VEHICLE, array, definition,
-                              fields, limit_error, obj, project, snapshot, utc)
+                              fields, obj, project, snapshot, utc)
 
 
 FILTERS = QUERY | fields('km_min km_max eff_min eff_max duration_min duration_max', {'type': 'number'}) | {
@@ -61,6 +61,7 @@ def _timeline(rows, stamp, blend, budget):
 class TripInputs:
     """One validated input set per call. Native reducers still own every price and measurement."""
     def __init__(self, req, pairs):
+        self.pairs = pairs
         self.db, self.budget, self.location = req.db, req.budget, req.location
         self.car, self.vin = req.target.local_id, req.target.vin
         self.kind = mate.get_setting('is_reev_' + self.vin.lower(), mate.get_setting('is_reev'))
@@ -72,9 +73,15 @@ class TripInputs:
                 'SELECT trip_id FROM api_lab_cloud_trip_links WHERE trip_id IN (SELECT value FROM json_each(?))',
                 (json.dumps(list(self.raw)),))}
         # An adjacent drive outside the requested period can make a cached measurement ambiguous.
+        self.cached = ()
         if 'api_lab_cloud_history_records' in self.tables and self.kind in ('0', '1'):
-            cached = self.db.execute("SELECT 1 FROM api_lab_cloud_history_records WHERE kind='mileage' LIMIT 1").fetchone()
-            if cached:
+            mileage = self.db.execute('''SELECT payload_json FROM api_lab_cloud_history_records
+                WHERE kind='mileage' AND json_valid(payload_json) AND json_extract(payload_json,'$.vin')=?''',
+                                      (self.vin,))
+            first = mileage.fetchone()
+            if first is not None:
+                # Only one of the fuel and electric selectors applies to this car.
+                self.cached = chain((first,), mileage)
                 self.raw = {p['id']: p for root, kids in req.groups('trips', history=False) for p in (root, *kids)}
         self.fuel = trip_energy.cloud_fuel_by_trip(self.db, history=self)
         last_start = max(p['started_at'] or '' for p, _ in pairs)
@@ -111,18 +118,16 @@ class TripInputs:
         return {self.car: self.vin}, {self.car} if self.kind == str(int(reev)) else set()
 
     def mileage(self):
-        return self.db.execute('''SELECT payload_json FROM api_lab_cloud_history_records
-            WHERE kind='mileage' AND json_valid(payload_json) AND json_extract(payload_json,'$.vin')=?''', (self.vin,))
+        for row in self.cached:
+            self.budget.visit()
+            yield row
 
     def select_energy(self, rows):
         self.budget.visit(len(self.raw))
         return trip_energy.select_energy(self.db, rows, history=self)
 
-    def cards(self, pairs):
-        rows = [r for r, _ in pairs]
-        kids = {r['id']: children for r, children in pairs}
-        cards = mate._trip_cards(self.db, rows, kids, self.fuel_rate, self.fuel, self.links, set())
-        self.select_energy(cards)
+    def cards(self):
+        cards = mate.get_trips(history=self)
         return mate._localized_trips(cards, rates=(self.rate, {k: v['cost'] for k, v in self.stock.items()}))
 
 
@@ -232,7 +237,7 @@ def _trips(req):
     rows, charge_ids = [], set()
     if pairs:
         inputs = TripInputs(req, pairs)
-        rows = inputs.cards(pairs)
+        rows = inputs.cards()
         charge_ids = inputs.charge_ids
         labels(req, rows, trip=True)
     if view == 'search':

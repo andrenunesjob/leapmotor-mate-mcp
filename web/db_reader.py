@@ -724,16 +724,13 @@ def _drop_read_connection():
 @contextlib.contextmanager
 def history_snapshot(budget):
     """Pin nested readers to one transaction, distinct from the thread's browser connection."""
-    import weakref
-
     if getattr(_read_connections, 'snapshot', None) is not None:
         raise RuntimeError('nested history snapshot')
-    cursors = weakref.WeakSet()
 
     class Snapshot(_SharedRead):
         def execute(self, *args, **kwargs):
             cursor = self._inner.cursor()
-            cursors.add(cursor)
+            budget.cursors.add(cursor)
             return cursor.execute(*args, **kwargs)
 
     def counted(cursor, values):
@@ -750,7 +747,7 @@ def history_snapshot(budget):
             yield db
         finally:
             try:
-                for cursor in list(cursors):
+                for cursor in list(budget.cursors):
                     cursor.close()
             finally:
                 conn.set_progress_handler(None, 0)
@@ -6267,33 +6264,34 @@ def _groups_within(table: str, merged: bool, since: str | None, until: str | Non
             (_current_vehicle_id(), since, since, until, until))
 
 
-def get_trips(limit: int = 500, since: str | None = None, until: str | None = None) -> list[dict]:
+def get_trips(limit: int = 500, since: str | None = None, until: str | None = None, *, history=None) -> list[dict]:
     """`since`/`until` (UTC ISO) keep the trips that OVERLAP that window — a trip that began before
     it and ended inside it is part of what happened in it. Composing a trip is not free (its group,
     its source, its fuel), so a caller that wants a few days of them should say so rather than
     compose the whole history and throw most of it away: that is what the Events page did, and its
     cost followed the length of the history instead of the days asked for."""
     db = _get()
-    within, args = _groups_within("trips", True, since, until)
-    rows = db.execute(
-        f"""SELECT * FROM trips
-           WHERE vehicle_id = COALESCE(?, vehicle_id) AND ended_at IS NOT NULL AND merged_into_id IS NULL{within}
-           ORDER BY started_at DESC
-           LIMIT ?""",
-        (_current_vehicle_id(), *args, limit),
-    ).fetchall()
-    kids = _children_by_parent(db, rows)
-    # Built ONCE for the whole list — the fuel twin of the electric rate timeline. Per trip it would
-    # replay every refuel from the beginning, which is quadratic down a long list.
-    _fuel_rate_at = _trip_fuel_rate_fn()
-    _cloud_fuel = _cloud_fuel_index()
-    cloud_ids = _cloud_trip_ids(db)
-    gps_ids = {r[0] for r in db.execute(
-        "SELECT DISTINCT trip_id FROM trip_positions WHERE latitude IS NOT NULL AND longitude IS NOT NULL")}
-    return _select_ev_energy(_trip_cards(db, rows, kids, _fuel_rate_at, _cloud_fuel, cloud_ids, gps_ids))
-
-
-def _trip_cards(db, rows, kids, _fuel_rate_at, _cloud_fuel, cloud_ids, gps_ids):
+    if history is None:
+        within, args = _groups_within("trips", True, since, until)
+        rows = db.execute(
+            f"""SELECT * FROM trips
+               WHERE vehicle_id = COALESCE(?, vehicle_id) AND ended_at IS NOT NULL AND merged_into_id IS NULL{within}
+               ORDER BY started_at DESC
+               LIMIT ?""",
+            (_current_vehicle_id(), *args, limit),
+        ).fetchall()
+        kids = _children_by_parent(db, rows)
+        # Build both indices once, never replay the preceding history per trip.
+        _fuel_rate_at = _trip_fuel_rate_fn()
+        _cloud_fuel = _cloud_fuel_index()
+        cloud_ids = _cloud_trip_ids(db)
+        gps_ids = {r[0] for r in db.execute(
+            "SELECT DISTINCT trip_id FROM trip_positions WHERE latitude IS NOT NULL AND longitude IS NOT NULL")}
+    else:
+        rows = [root for root, _ in history.pairs]
+        kids = {root['id']: children for root, children in history.pairs}
+        _fuel_rate_at, _cloud_fuel = history.fuel_rate, history.fuel
+        cloud_ids, gps_ids = history.links, set()
     out = []
     for r in rows:
         kids_r = kids.get(r["id"], [])
@@ -6330,6 +6328,9 @@ def _trip_cards(db, rows, kids, _fuel_rate_at, _cloud_fuel, cloud_ids, gps_ids):
         # costs a dict lookup, not a cloud call.
         td.update(_reev_trip_elec(td.get("ec_kwh"), td.get("distance_km"), td.get("engine_ran")))
         out.append(td)
+    if history is None:
+        return _select_ev_energy(out)
+    history.select_energy(out)
     return out
 
 
@@ -8095,7 +8096,8 @@ def _trip_stop_charges(db, vehicle_id, raw_ended_at, *, allowed=None) -> list[di
         q += " AND started_at < ?"
         params.append(hi)
     q += " ORDER BY started_at"
-    home = _learned_wallbox_location(vehicle_id, allowed=allowed)
+    home = (_learned_wallbox_location(vehicle_id) if allowed is None
+            else _learned_wallbox_location(vehicle_id, allowed=allowed))
     out = []
     for r in db.execute(q, params).fetchall():
         if allowed is not None and r['id'] not in allowed:

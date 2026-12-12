@@ -6,6 +6,7 @@ import pytest
 from starlette.responses import HTMLResponse
 from starlette.testclient import TestClient
 from test_pr03_trips import drives, history, native
+from test_pr03_transport import wire
 
 
 @pytest.fixture
@@ -53,9 +54,10 @@ def pages(drives, monkeypatch):
 
 
 @pytest.mark.parametrize('limit', [1, 2, 50])
-def test_drawers_and_search(pages, drives, limit):
+def test_drawers_and_search(pages, drives, wire, limit):
     from mate_mcp.tools import mate_get_trips, mate_get_charges
-    db, call = drives
+    db, _ = drives
+    call, _, _ = wire
     page, switch = pages
     dates = dict(year=2026, month=7, day=2, to_day=5)
     cases = []
@@ -83,9 +85,10 @@ def test_drawers_and_search(pages, drives, limit):
     assert before == list(db.iterdump())
 
 
-def test_history_pages(pages, drives):
+def test_history_pages(pages, drives, wire):
     from mate_mcp.tools import mate_get_trips as trips, mate_get_prices as prices, mate_get_charges as charges
-    db, call = drives
+    db, _ = drives
+    call, _, _ = wire
     page, switch = pages
     costs = page('/costs')
     charge_ctx = page('/charges', highlight=1)

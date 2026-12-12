@@ -24,7 +24,10 @@ PAGE = {'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200, 'default': 50
 PERIOD = {'year': {'type': 'integer', 'minimum': 2, 'maximum': 9998},
           'month': {'type': 'integer', 'minimum': 1, 'maximum': 12}}
 DAYS = fields('day to_day', {'type': 'integer', 'minimum': 1, 'maximum': 31})
-WINDOW = fields('since until', {'type': 'string', 'format': 'date-time', 'maxLength': 40})
+WINDOW = fields('since until', {
+    'type': 'string', 'format': 'date-time', 'maxLength': 40,
+    'pattern': r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])$',
+})
 QUERY = {'text': {'type': 'string', 'maxLength': 512}}
 STATION = {'station': {'type': 'string', 'maxLength': 60}}
 FILTERS = QUERY | fields('cost_min cost_max kwh_min kwh_max', {'type': 'number'}) | {
@@ -124,7 +127,7 @@ def page(req, rows, card, *, name='items', oldest=False):
     used = pricing.size(req.payload, pricing.fallback(req.payload))
     for index, row in enumerate(ordered[:limit]):
         item = card(req, row)
-        used += len(json.dumps(item, ensure_ascii=False, allow_nan=False).encode()) + 2
+        used += pricing.encoded_size(item) + 2
         if used + (50 if index + 1 < len(ordered) else 0) > pricing.MAX_BYTES:
             if not items:
                 raise limit_error()
