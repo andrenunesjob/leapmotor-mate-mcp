@@ -6185,14 +6185,14 @@ def _point_place(sources: tuple[dict, dict], vehicle_id, lat, lon) -> tuple[dict
     return _nearest_place(places.get(vehicle_id, []), lat, lon), address
 
 
-def trip_places(trips: list[dict]) -> bool:
+def trip_places(trips: list[dict], *, sources=None) -> bool:
     """Name each trip's start and end, `start_place` and `end_place` (None without a GPS fix or an
     address), and set `search_text`, what a searched word is looked for in: the note, both names and
     both full addresses. A charging place whose radius holds the point names it before any address,
     and `start_place_charging`/`end_place_charging` say so. Returns places_credit(trips)."""
     if not trips:
         return False
-    sources = _place_sources()
+    sources = sources or _place_sources()
     for t in trips:
         words = [t.get("note")]
         for end in ("start", "end"):
@@ -6223,7 +6223,7 @@ def get_last_full_charge() -> dict | None:
     return charge
 
 
-def charge_places(charges: list[dict]) -> None:
+def charge_places(charges: list[dict], *, sources=None) -> None:
     """Name each charge by where it happened, `place`: the charging place assigned to it, else the
     station found or typed ('' is a lookup that found none), else the car's charging place whose radius
     holds its point (`place_charging`), else the address of its cell (`place_osm` when from
@@ -6233,7 +6233,7 @@ def charge_places(charges: list[dict]) -> None:
     places' names and the address as a card shows it, with and without its name, and in full."""
     if not charges:
         return
-    sources = _place_sources()
+    sources = sources or _place_sources()
     for c in charges:
         near, address = _point_place(sources, c.get("vehicle_id"), c.get("latitude"), c.get("longitude"))
         c["gps_fix"], c["address_found"] = has_gps_fix(c.get("latitude"), c.get("longitude")), address is not None
@@ -9757,7 +9757,7 @@ def stats_chart(vehicle_id: int, lo: datetime, hi: datetime, keys: list, strip_k
     }
 
 
-def get_charge_power_curve(charge_id: int) -> dict:
+def get_charge_power_curve(charge_id: int, *, since=None, until=None) -> dict:
     """Per-sample readings of one session, for the chart under the charge: the charging power and
     the SoC, and beside them what the car said at each poll — the coldest cell's temperature, the
     minutes it thought were left — and the outside temperature of its spot from the weather, where
@@ -9778,6 +9778,11 @@ def get_charge_power_curve(charge_id: int) -> dict:
     cols = ("recorded_at, charge_voltage_v, charge_current_a, soc, battery_min_temp, outside_temp, "
             "remaining_charge_min")
     start, end, pieces = _charge_group_span(db, charge_id, ch["started_at"], ch["ended_at"])
+    window, bounds = '', []
+    for op, value in (('>=', since), ('<', until)):
+        if value:
+            window += f' AND recorded_at {op} ?'
+            bounds.append(value)
     if end:
         # Cap the upper bound at the next charge's start so an orphan/overlapping charge
         # (whose ended_at bled past a later charge — see close_orphan_charges) cannot absorb
@@ -9790,8 +9795,8 @@ def get_charge_power_curve(charge_id: int) -> dict:
             f"SELECT {cols} FROM positions "
             "WHERE vehicle_id = COALESCE(?, vehicle_id) AND " + _charging_sample() + " AND recorded_at >= ? AND recorded_at "
             + ("<" if excl else "<=")
-            + " ? ORDER BY recorded_at",
-            (_current_vehicle_id(), lo, hi),
+            + " ?" + window + " ORDER BY recorded_at",
+            (_current_vehicle_id(), lo, hi, *bounds),
         ).fetchall()
     else:
         # Still in progress, open upper bound: every parked reading since the start, so a pause
@@ -9799,8 +9804,8 @@ def get_charge_power_curve(charge_id: int) -> dict:
         rows = db.execute(
             f"SELECT {cols}, charging, charge_current_a <= -{_CHARGE_SAMPLE_MIN_A} AS charging_current FROM positions "
             "WHERE vehicle_id = COALESCE(?, vehicle_id) AND recorded_at >= ? "
-            "AND COALESCE(speed_kmh, 0) <= 2 AND COALESCE(gear, 'P') = 'P' ORDER BY recorded_at",
-            (_current_vehicle_id(), start),
+            "AND COALESCE(speed_kmh, 0) <= 2 AND COALESCE(gear, 'P') = 'P'" + window + " ORDER BY recorded_at",
+            (_current_vehicle_id(), start, *bounds),
         ).fetchall()
     power, soc, times = [], [], []
     for r in rows:

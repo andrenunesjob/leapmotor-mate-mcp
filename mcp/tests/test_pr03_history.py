@@ -88,3 +88,70 @@ def test_config_is_instance_only_and_never_uses_places(history, monkeypatch):
     assert call(prices, 'config', scopes=['location'])['config'] == config
     with pytest.raises(ToolError, match='invalid_argument'):
         call(prices, 'config', vehicle_id='v_' + '0' * 32)
+
+
+@pytest.mark.parametrize('limit', [1, 2, 50])
+def test_calendar_keeps_all_headings_when_day_splits(history, limit):
+    import db_reader
+    from mate_mcp.tools import mate_get_charges as charges
+    db, call = history
+    with db_reader.vehicle_scope(1):
+        rows = db_reader.get_charges_calendar_day(2026, 7, 3, to_day=5)
+        expected = db_reader.charges_totals(rows)
+        days = [{'day': d, 'totals': db_reader.charges_totals([r for r in rows if r['_dt'].day == d])}
+                for d in [5, 3]]
+    ids, args = [], dict(year=2026, month=7, day=3, to_day=5, limit=limit)
+    while True:
+        page = call(charges, 'calendar', **args)
+        assert page['totals'] == expected and page['range_days'] == days
+        ids.extend(i['id'] for i in page['items'])
+        if 'cursor' not in page:
+            break
+        args['cursor'] = page['cursor']
+    assert ids == [4, 3, 1]
+    assert 'range_days' not in call(charges, 'calendar', year=2026, month=7, day=3)
+    assert call(charges, 'calendar', year=2026, month=7)['total']['count'] == 3
+
+
+def test_scoped_search_and_cursor(history):
+    from mate_mcp.tools import mate_get_charges as charges
+    from mate_mcp.results import ToolError
+    db, call = history
+    db.execute("UPDATE charges SET location_name='secret' WHERE id=1")
+    db.commit()
+    for scopes in ([], ['location'], ['record_text'], ['location', 'record_text']):
+        for query, scope in [('needle', 'record_text'), ('secret', 'location')]:
+            page = call(charges, 'search', scopes=scopes, text=query)
+            assert page['search_total']['count'] == int(scope in scopes)
+    assert call(charges, 'search', cost_max=0)['items'][0]['id'] == 3
+    first = call(charges, 'search', limit=1)
+    assert first['search_total']['count'] == 3
+    for kw in ({'limit': 2}, {'limit': 1, 'scopes': ['location']}, {'limit': 1, 'cost_min': 0}):
+        with pytest.raises(ToolError, match='invalid_argument'):
+            call(charges, 'search', cursor=first['cursor'], **kw)
+    for view in ('places', 'detail', 'curve'):
+        for value in (5, 999):
+            with pytest.raises(ToolError, match='not_found'):
+                call(charges, view, charge_id=value, scopes=['location'])
+    with pytest.raises(ToolError, match='forbidden'):
+        call(charges, 'places', charge_id=5)
+    assert call(charges, 'curve', charge_id=2)['curve']['times'] == []
+    card = call(charges, 'detail', charge_id=2)['charge']
+    assert card['id'] == 1 and card['billed_kwh'] == 17 and card['duration_min'] == 30
+    assert 'note' not in card and 'location_name' not in card
+    import charge_import
+    assert call(charges, 'import_template')['csv'] == charge_import.TEMPLATE
+
+
+def test_frozen_place_and_picker(history):
+    from mate_mcp.tools import mate_get_charges as charges
+    db, call = history
+    db.executescript('''INSERT INTO charging_places(id,vehicle_id,name,latitude,longitude,radius_m,rate)
+        VALUES (10,1,'renamed',1,2,100,.32),(11,2,'foreign',1,2,100,.99);
+        UPDATE charges SET charging_place_id=10,charging_place_name='old',charging_place_rate=.2 WHERE id=1;''')
+    page = call(charges, 'places', scopes=['location'], charge_id=1)
+    assert [p['name'] for p in page['places']] == ['renamed']
+    assert page['charge']['charging_place_rate'] == .2 and page['charge']['charging_place_name'] == 'old'
+    db.execute('UPDATE charges SET charging_place_id=11 WHERE id=1')
+    db.commit()
+    assert 'old' not in json.dumps(call(charges, 'places', scopes=['location'], charge_id=1))
