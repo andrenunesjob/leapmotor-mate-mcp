@@ -382,3 +382,13 @@ If later inspection finds a needed extraction not assigned here, the coordinator
 | `NewAPIClient._wire`, `membership.observe_list` | Successful native list, account and receipt time | Under native session lock, atomically replace MCP membership only for two valid buckets. Older observations cannot overwrite newer ones. No provider calls. | `test_pr01_targeting.py` |
 | `demo.is_demo` | Fork inherits native demo flag | Only selected demo database rows; isolated membership namespace and no cloud calls. | `test_pr01_socket.py`, upstream `test_demo.py` |
 | `web/main.py:app`, `_web_listen_host`, `_KEEP_ALIVE_S`; `run.sh` | Native serving app, host, port and keep-alive settings | One native lifespan; browser middleware receives original browser routes; fork transport has independently authenticated raw ASGI ingress. | `test_pr01_transport.py` |
+
+## PR 05 saved schedule and settings contracts
+
+Reproduce with `python -m pytest mcp/tests/test_pr05_schedules.py`. Reads use one synchronous worker and no provider calls.
+
+| Reader | Input and output | Boundary |
+| --- | --- | --- |
+| `db_reader.get_setting`, `get_ready_automation_config`, `display_tz_name` | Verified VIN, partial charge settings and normalized Ready rules | Ignore shared charge defaults. Saved times have no observation timestamp. Only complete Ready rules yield a fingerprint. |
+| `db_reader.get_vehicles`, `get_battery_capacity_kwh`, `is_reev_car` | Vehicle capability and ABRP token presence | Single-car fallback only. Never return credentials. |
+| `db_reader.get_language`, `get_currency_code`, `units.get_unit_system`, `cloud_import_policy.trips_enabled`, `import_from` | Instance preferences and import configuration | Read-only settings and flags. No broker tests, connectivity claims or secret decryption. |

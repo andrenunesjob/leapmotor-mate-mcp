@@ -1,0 +1,78 @@
+"""Explicit, non-secret settings projections. No connection tests or key creation."""
+import re
+from datetime import datetime, timezone
+
+import db_reader as mate
+import demo
+import units
+from mcp import types
+
+from ..catalog import CATALOG
+from ..vehicles import Vehicles
+
+
+_NAME = "mate_get_settings"
+_VIEW = {"enum": list(CATALOG[_NAME].actions)}
+_TARGET = {"enum": ["instance", "vehicle"]}
+_ID = {"type": "string", "pattern": "^v_[a-f0-9]{32}$"}
+_TIME = {"type": "string", "format": "date-time"}
+_OUTPUT = {"outcome": {"const": "done"}, "view": _VIEW, "target": _TARGET, "data": {"type": "object"},
+           "source": {"enum": ["cache", "demo"]}, "demo": {"type": "boolean"}, "as_of": _TIME}
+DEFINITION = types.Tool(
+    name=_NAME, description="Read saved preferences and integration configuration flags. No live connectivity checks.",
+    annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+    inputSchema={"type": "object", "properties": {"vehicle_id": _ID, "view": _VIEW, "target": _TARGET},
+                 "required": ["target", "view"], "additionalProperties": False,
+                 "if": {"properties": {"target": {"const": "vehicle"}}},
+                 "then": {"required": ["vehicle_id"]}, "else": {"not": {"required": ["vehicle_id"]}}},
+    outputSchema={"type": "object", "properties": {**_OUTPUT, "vehicle_id": _ID, "membership_verified_at": _TIME},
+                  "required": list(_OUTPUT), "additionalProperties": False},
+)
+
+
+def _number(key, default):
+    value = mate.get_setting(key, str(default))
+    return int(value) if re.fullmatch("[0-9]{1,9}", value or "") else None
+
+
+def _instance(all_settings):
+    from cloud_import_policy import import_from, trips_enabled
+
+    db = mate._get()
+    month = import_from(db)
+    data = {"cloud_import": {"enabled": trips_enabled(db), "from": "%04d-%02d" % month if month else None}}
+    for service, keys in {"mqtt": ("mqtt_broker",), "ntfy": ("ntfy_topic",), "wallbox": ("ha_url", "ha_token")}.items():
+        data[service] = {"enabled": mate.get_setting(service + "_enabled") == "1",
+                         "settings_present": all(bool(mate.get_setting(k)) for k in keys)}
+    if all_settings:
+        language = mate.get_language()
+        data.update(language=language if re.fullmatch("[a-z]{2}(?:[-_][a-zA-Z]{2})?", language) else None,
+                    timezone=mate.display_tz_name(), currency=mate.get_currency_code(), units=units.get_unit_system(),
+                    retention_days=_number("positions_retention_days", 0),
+                    poll_parked_s=_number("poll_parked", mate.POLL_PARKED_DEFAULT_S),
+                    poll_driving_s=_number("poll_driving", mate.POLL_DRIVING_DEFAULT_S))
+    return data
+
+
+def invoke(app, scope, principal, arguments):
+    def read(target=None):
+        simulated = demo.is_demo()
+        result = dict(outcome="done", view=arguments["view"], target=arguments["target"],
+                      as_of=datetime.now(timezone.utc).isoformat(), demo=simulated,
+                      source="demo" if simulated else "cache")
+        full = arguments["view"] == "all"
+        if target:
+            token = bool(mate.get_setting("abrp_token_" + target.vin.lower()))
+            if not token and len(mate.get_vehicles()) == 1:
+                token = bool(mate.get_setting("abrp_token"))
+            data = {"abrp": {"enabled": mate.get_setting("abrp_enabled") == "1", "token_stored": token}}
+            if full:
+                data.update(reev=mate.is_reev_car(), battery_capacity_kwh=mate.get_battery_capacity_kwh())
+            result.update(vehicle_id=target.public_id, membership_verified_at=target.verified_at, data=data)
+        else:
+            result["data"] = _instance(full)
+        return result, "Saved configuration only"
+
+    if arguments["target"] == "instance":
+        return read()
+    return Vehicles(app.store).with_local(arguments["vehicle_id"], read)
