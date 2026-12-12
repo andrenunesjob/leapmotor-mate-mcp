@@ -29,7 +29,11 @@ def test_catalog_matches_the_spec_in_both_directions():
             scopes[key] = (name, action, override_scope.strip("`") if action in scoped_actions else default)
     assert len(expected) == 35
     assert {tool.name: (tool.scope, tool.actions, tool.owner) for tool in CATALOG.values()} == expected
-    assert [t.name for t in CATALOG.values() if t.implemented] == ["mate_list_vehicles"]
+    from mate_mcp.server import MateServer
+
+    enabled = [t.name for t in CATALOG.values() if t.implemented]
+    assert "mate_list_vehicles" in enabled
+    assert list(MateServer(None, None).adapters) == enabled
     assert {key: (op.tool.name, op.action, op.scope) for key, op in OPERATIONS.items()} == scopes
     required = re.search(r"^\| Required \| (.*) \|$", spec, re.M)[1]
     named, exemptions = required.split("and every `mate_admin` action except ")
@@ -43,9 +47,9 @@ def test_catalog_matches_the_spec_in_both_directions():
         "update_wallbox", "update_settings", "update_schedules", "admin",
     }
     calls_provider = {
-        "list_vehicles", "get_vehicle", "get_statistics", "get_report", "get_schedules", "get_navigation",
+        "get_navigation",
         "get_wallbox", "update_trips", "update_charges", "update_prices", "update_wallbox", "update_settings",
-        "refresh_vehicle", "send_command", "set_climate", "set_comfort", "update_schedules", "prepare_car",
+        "send_command", "set_climate", "set_comfort", "update_schedules", "prepare_car",
         "send_destination", "set_wallbox_current", "admin",
     }
     for name in expected:
