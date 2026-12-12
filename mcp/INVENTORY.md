@@ -382,3 +382,16 @@ If later inspection finds a needed extraction not assigned here, the coordinator
 | `NewAPIClient._wire`, `membership.observe_list` | Successful native list, account and receipt time | Under native session lock, atomically replace MCP membership only for two valid buckets. Older observations cannot overwrite newer ones. No provider calls. | `test_pr01_targeting.py` |
 | `demo.is_demo` | Fork inherits native demo flag | Only selected demo database rows; isolated membership namespace and no cloud calls. | `test_pr01_socket.py`, upstream `test_demo.py` |
 | `web/main.py:app`, `_web_listen_host`, `_KEEP_ALIVE_S`; `run.sh` | Native serving app, host, port and keep-alive settings | One native lifespan; browser middleware receives original browser routes; fork transport has independently authenticated raw ASGI ingress. | `test_pr01_transport.py` |
+
+## PR 04 passive read contracts
+
+All readers run synchronously inside the verified vehicle scope. No browser handlers, provider cache loaders, conversion or detection jobs run. Reproduce with `python -m pytest mcp/tests/test_pr04_statistics.py`.
+
+| Reader | Input and output | Boundary |
+| --- | --- | --- |
+| `db_reader.get_stats_summary`, `get_stats_grouped`, `get_efficiency_vs_temp`, `stats_chart` | Native totals, local months, temperature series and a bounded SOC and speed chart | Explicit local ID for chart, no integration series. Fuel gated by REEV. |
+| `db_reader._get`, `get_last_charge_end`, `energy_counter_snapshots` | VIN and optional window, latest counters or actual sampled intervals | Read-only connection. Empty and missed samples differ. No ranking or plugin reconstruction. |
+| `db_reader.get_monthly_report`, `display_tz_name`, `get_currency_code` | Local month, totals, coverage, daily figures | Refuse browser month fallback. Driving cloud comparison unavailable. |
+| `db_reader._signal_moments`, `_trip_moments`, `_charge_moments`, `_command_moments` | Bounded events grouped by observation time | Project before search and paging. Keep sessions and commands separate. |
+| `db_reader.reev_total_consumption`, `reev_fuel_summary`, `_fill_is_capped`, `_local_dt` | REEV totals and stored purchase or detection rows | Query only existing tables with exact vehicle ID. Keep pending detections out of purchase totals. |
+| `maintenance.compute`, `events`, `tyre_seasons`, `db_reader.get_vehicle`, `get_latest_status` | Service intervals, logbook and recorded tyre seasons | No tyre conversion. Withhold potentially location-bearing notes unless both scopes are granted. |
