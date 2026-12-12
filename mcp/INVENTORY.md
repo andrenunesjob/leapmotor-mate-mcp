@@ -389,9 +389,9 @@ All readers run synchronously inside the verified vehicle scope. No browser hand
 
 | Reader | Input and output | Boundary |
 | --- | --- | --- |
-| `db_reader.get_stats_summary`, `get_stats_grouped`, `get_efficiency_vs_temp`, `stats_chart` | Native totals, local months, temperature series and a bounded SOC and speed chart | Explicit local ID for chart, no integration series. Fuel gated by REEV. |
+| `db_reader.get_stats_summary`, `get_stats_grouped`, `get_efficiency_vs_temp`, `stats_chart` | Native totals, local months, temperature series and bounded charts via `chart_available` and `chart_params.picked` | Explicit local ID for chart, no integration series. Fuel gated by REEV. |
 | `db_reader._get`, `get_last_charge_end`, `energy_counter_snapshots` | VIN and optional window, latest counters or actual sampled intervals | Read-only connection. Empty and missed samples differ. No ranking or plugin reconstruction. |
 | `db_reader.get_monthly_report`, `display_tz_name`, `get_currency_code` | Local month, totals, coverage, daily figures | Refuse browser month fallback. Driving cloud comparison unavailable. |
-| `db_reader._signal_moments`, `_trip_moments`, `_charge_moments`, `_command_moments` | Bounded events grouped by observation time | Project before search and paging. Keep sessions and commands separate. |
+| `db_reader._signal_moments`, `_trip_moments`, `_charge_moments`, `_command_moments` | Bounded events grouped by observation time using `events_live` and `_present_event` | Project before search and paging. Keep sessions and commands separate. |
 | `db_reader.reev_total_consumption`, `reev_fuel_summary`, `_fill_is_capped`, `_local_dt` | REEV totals and stored purchase or detection rows | Query only existing tables with exact vehicle ID. Keep pending detections out of purchase totals. |
-| `maintenance.compute`, `events`, `tyre_seasons`, `db_reader.get_vehicle`, `get_latest_status` | Service intervals, logbook and recorded tyre seasons | No tyre conversion. Withhold potentially location-bearing notes unless both scopes are granted. |
+| `maintenance.compute`, `events`, `tyre_seasons`, `db_reader.get_vehicle`, `get_latest_status` | Service intervals, logbook and recorded tyre seasons | Optional `preview_legacy` reads fixed days only when no tyre events exist. Browser conversion stays unchanged. Withhold potentially location-bearing notes unless both scopes are granted. |

@@ -2,6 +2,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+import chart_params as charts
 import db_reader as mate
 import demo
 from mcp import types
@@ -28,10 +29,16 @@ def definition(name, description, options):
 
 
 _DATE = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+_SERIES = [p.key for p in charts.PARAMS if not p.column.startswith("ha:")]
 DEFINITION = definition("mate_get_statistics",
     "Read stored statistics. Chart and period require local start and exclusive end dates. "
     "Energy uses recorded windows only. Ranking and plugin results are unavailable.",
-    {"start": _DATE, "end": _DATE})
+    {"start": _DATE, "end": _DATE,
+     "series": {"type": "array", "items": {"enum": _SERIES}, "uniqueItems": True,
+                "minItems": 1, "maxItems": len(_SERIES)},
+     "strips": {"type": "array", "items": {"enum": list(charts.STRIP_BY_KEY)}, "uniqueItems": True,
+                "maxItems": charts.MAX_STRIPS},
+     "fold": {"type": "boolean"}})
 
 
 def scoped(app, args, reader):
@@ -98,6 +105,8 @@ def _energy(target, view, start, end):
 
 def _read(target, args, now):
     view = args["view"]
+    if view != "chart" and {"series", "strips", "fold"}.intersection(args):
+        raise ToolError(Error.INVALID_ARGUMENT)
     start, end = None, now
     if view in ("period", "chart"):
         start, end = _bounds(args, now)
@@ -120,7 +129,20 @@ def _read(target, args, now):
                 point.pop("id", None)
         return data
     if view == "chart":
-        return mate.stats_chart(target.local_id, start, end, ["soc", "speed"], [], 100, "metric", now=now)
+        if (end - start).total_seconds() > charts.MAX_PERIOD_S:
+            raise ToolError(Error.INVALID_ARGUMENT)
+        available = mate.chart_available(target.local_id).intersection(_SERIES)
+        if not mate.is_reev_car():
+            available.difference_update({"fuel_range", "combined_range", "fuel_pct", "fuel_l"})
+        requested = args.get("series", ["soc", "speed"])
+        params, strips, cut = charts.picked(requested, args.get("strips", []), available)
+        if cut:
+            raise ToolError(Error.INVALID_ARGUMENT)
+        data = mate.stats_chart(target.local_id, start, end, [p.key for p in params],
+                                [s.key for s in strips], 150, "metric", now=now, fold=args.get("fold", False))
+        data["unavailable"] = sorted(set(requested) - available)
+        data["series_units"] = {p.key: charts.unit(p.band, "metric") for p in params}
+        return data
     if view in ("rank", "plugin_consumption"):
         raise ToolError(Error.UNSUPPORTED_CAPABILITY)
     if view == "since_charge":

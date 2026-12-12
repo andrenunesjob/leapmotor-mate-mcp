@@ -18,7 +18,8 @@ def _maintenance(target, args, now, scopes):
             view != "history" and ("limit" in args or "before_id" in args)):
         raise ToolError(Error.INVALID_ARGUMENT)
     if view == "tyres":
-        seasons = maintenance.tyre_seasons(target.local_id, now.astimezone(mate._local_tz()).date())
+        seasons = maintenance.tyre_seasons(target.local_id, now.astimezone(mate._local_tz()).date(),
+                                             preview_legacy=True)
         if seasons is None:
             raise ToolError(Error.NOT_READY)
         return seasons

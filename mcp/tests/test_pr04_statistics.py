@@ -24,6 +24,8 @@ def test_stored_statistics(native, tmp_path, monkeypatch):
                              source.execute(f"SELECT {columns} FROM {table}"))
     conn.executescript("""
         INSERT OR REPLACE INTO settings VALUES ('timezone','Europe/Lisbon');
+        INSERT INTO positions(vehicle_id,recorded_at,soc,outside_temp)
+          VALUES (2,'2025-03-30T12:15:00+00:00',60,15);
         INSERT INTO events(vehicle_id,kind,at,state,latitude,longitude) VALUES
           (2,'climate','2025-03-31T23:15:00+00:00',1,41,20),
           (2,'unlocked','2025-03-31T23:15:00+00:00',1,41,20),
@@ -76,6 +78,9 @@ def test_stored_statistics(native, tmp_path, monkeypatch):
         assert len(groups) == 3
         pair = next(g for g in groups if g["source"] == "signal")
         assert len(pair["observations"]) == 2 and "latitude" not in str(pair)
+        assert all(o.get("in_progress") is None for o in pair["observations"])
+        label = pair["observations"][0]["label"]
+        assert call("search", q=label, **period)["data"]["groups"][0]["source"] == "signal"
         assert call("search", q="41", **period)["data"]["groups"] == []
         part = call("search", limit=1, **period)["data"]
         assert call("search", before=part["next_before"], **period)["data"]["groups"] == groups[1:]
@@ -98,6 +103,10 @@ def test_stored_statistics(native, tmp_path, monkeypatch):
         dates = dict(start="2025-03-30", end="2025-03-31")
         chart = call("chart", **dates)["data"]
         assert chart["hi"] - chart["lo"] == 23 * 3600
+        chart = call("chart", series=["outside_temp", "speed"], strips=["ready"], **dates)["data"]
+        assert chart["unavailable"] == ["speed"] and "outside_temp" in chart["lines"]
+        assert call("chart", series=["wallbox"], **dates)["code"] == "invalid_argument"
+        assert call("summary", fold=True)["code"] == "invalid_argument"
         assert call("cumulative")["data"]["total_energy_kwh"] == 11
         assert call("energy")["data"]["windows"][0]["status"] == "miss"
         for view, options in [("since_charge", {}), ("period", dates)]:
@@ -110,6 +119,12 @@ def test_stored_statistics(native, tmp_path, monkeypatch):
             assert call(view)["code"] == "unsupported_capability"
         for view in ("month", "energy"):
             assert call(view, refresh=True)["code"] == "invalid_argument"
+        assert list(conn.iterdump()) == before
+        for key, value in (("seasons_enabled", "1"), ("winter_on", "11-01"), ("summer_on", "04-01")):
+            conn.execute("INSERT INTO settings VALUES (?,?)", (f"tyre_{key}_synthetic_b", value))
+        conn.commit()
+        before = list(conn.iterdump())
+        assert call("tyres")["data"]["current"] in ("summer", "winter")
     assert list(conn.iterdump()) == before
     assert not native.cloud.calls
     conn.close()
