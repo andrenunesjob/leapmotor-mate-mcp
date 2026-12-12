@@ -1,4 +1,5 @@
 import json
+from itertools import count
 import socket
 import time
 from secrets import token_urlsafe
@@ -261,8 +262,10 @@ def test_probe_output_formats_and_reload(loopback, caplog):
     config.write_text('enabled=true\nprobe=true\nallowed_hosts=["127.0.0.1"]\n')
     headers = _handshake(client, secret)
 
+    ids = count(2)
+
     def call(name, arguments=None):
-        return _result(_post(client, headers, "tools/call", params={"name": name, "arguments": arguments or {}}))
+        return _result(_post(client, headers, "tools/call", id=next(ids), params={"name": name, "arguments": arguments or {}}))
 
     assert call("probe_dummy_01")["structuredContent"] == {"text": "probe"}
     assert call("probe_size", {"size": 17})["structuredContent"] == {"text": "x" * 17}
@@ -274,6 +277,9 @@ def test_probe_output_formats_and_reload(loopback, caplog):
     assert exported["content"][0]["resource"]["mimeType"] == "text/csv"
     assert exported["content"][0]["resource"]["text"] == "model,value\nsynthetic,1\n"
     config.write_text('enabled=true\nprobe=false\nallowed_hosts=["127.0.0.1"]\n')
-    assert [tool["name"] for tool in _result(_post(client, headers, "tools/list"))["tools"]] == ["mate_list_vehicles"]
+    from mate_mcp.catalog import CATALOG
+
+    tools = _result(_post(client, headers, "tools/list", id=next(ids)))["tools"]
+    assert [t["name"] for t in tools] == [t.name for t in CATALOG.values() if t.implemented and t.scope == "read"]
     assert call("probe_size", {"size": 17})["structuredContent"] == {"code": "not_found"}
     assert not reached.is_set()

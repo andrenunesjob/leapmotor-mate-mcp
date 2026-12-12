@@ -69,6 +69,7 @@ class Exchange:
     key: str
     method: str
     cancel: object = None
+    start_gate: object = None
     response_seen: bool = False
     running: bool = False
     worker_finished: bool = False
