@@ -23,6 +23,9 @@ def main():
     from .entry import ForkApp
     from main import _KEEP_ALIVE_S, _web_listen_host, app
 
+    from .membership import register_observer
+
+    register_observer()
     browser = ProxyHeadersMiddleware(app, trusted_hosts=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"))
     application = ForkApp(app, state_dir(), browser_http=browser)
 
