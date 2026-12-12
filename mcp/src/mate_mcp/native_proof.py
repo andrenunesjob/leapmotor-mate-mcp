@@ -64,6 +64,14 @@ def current_proof() -> Proof:
         raise ToolError(Error.NOT_READY) from None
 
 
+_READS = frozenset({
+    _LIST, bridge.GET_APPOINTMENT_PATH,
+    "/app/app-global-service/v1/vehicle/getCarRoute",
+    "/app/app-signal-service/signal/info/query",
+    "/carownerservice/oversea/vehicle/v1/carpicture/key",
+})
+
+
 class ProofRejected(Exception):
     pass
 
@@ -91,7 +99,7 @@ class ReadOnlyBridge(bridge.NewAPIClient):
         raise ProofRejected
 
     def read(self, path, body, *, origin=bridge.CENTER_ORIGIN, method="POST", form=False, cartype="B10"):
-        if path not in {_LIST, bridge.GET_APPOINTMENT_PATH}:
+        if path not in _READS and not (path.startswith(bridge.OLD_STATUS_PATH) and bridge._read_allowed(path)):
             raise ToolError(Error.INTEGRATION_UNAVAILABLE)
         if self._recheck().expires_at <= time.time():
             raise ToolError(Error.INTEGRATION_UNAVAILABLE)
@@ -101,7 +109,7 @@ class ReadOnlyBridge(bridge.NewAPIClient):
         data = self.read(_LIST, {}, origin=bridge.GLOBAL_ORIGIN, method="GET").get("data")
         if not isinstance(data, dict):
             raise ValueError("membership unavailable")
-        vins = set()
+        vehicles = {}
         for name in ("bindcars", "sharedcars"):
             rows = data.get(name)
             if not isinstance(rows, list):
@@ -110,5 +118,27 @@ class ReadOnlyBridge(bridge.NewAPIClient):
                 vin = row.get("vin") if isinstance(row, dict) else None
                 if not isinstance(vin, str) or not vin or vin != vin.strip():
                     raise ValueError("membership incomplete")
-                vins.add(vin)
-        return frozenset(vins)
+                model = row.get("carType") or ""
+                vehicles[vin] = bridge.Vehicle(vin, model if isinstance(model, str) else "", name == "sharedcars")
+        self._members = vehicles
+        return frozenset(vehicles)
+
+    def live_readings(self, vin):
+        # The full native status method refreshes and persists command rights.
+        # Only the telemetry request is needed for the Vehicle page.
+        vehicle = self._members[vin]
+        data, _ = self._live_readings(vehicle, self.route(vin))
+        return data
+
+    def picture_package(self, vin):
+        # The normal download path calls login(). Keep the same binary request and
+        # key validation, but use the verified session without attempting a login.
+        meta = self.get_car_picture(self._members[vin])
+        key = (meta.get("data") or {}).get("key")
+        if not isinstance(key, str) or not key or len(key) > 4096:
+            raise ValueError("invalid picture key")
+        if self._recheck().expires_at <= time.time():
+            raise ToolError(Error.INTEGRATION_UNAVAILABLE)
+        _, response = self._wire(self._picture_origin, "/carownerservice/oversea/vehicle/v1/carpicture/package",
+                                 {"key": key}, form=True, binary=True)
+        return response.body

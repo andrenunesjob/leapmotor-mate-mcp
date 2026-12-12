@@ -55,7 +55,7 @@ class Vehicles:
                 db.execute("INSERT OR IGNORE INTO vehicle_ids VALUES (?, ?, ?)", (binding, vin, "v_" + uuid.uuid4().hex))
                 db.execute("INSERT INTO vehicle_membership VALUES (?, ?)", (binding, vin))
 
-    def _refresh(self, proof, *, target: Target | None = None):
+    def _refresh(self, proof, *, target: Target | None = None, provider=None):
         recheck = lambda: self._proof(proof)
 
         def reject():
@@ -75,7 +75,7 @@ class Vehicles:
 
         def read(vin):
             self._current_row(target)
-            return reader.get_climate_schedule(vin)
+            return provider(reader, vin)
 
         reader = None
         try:
@@ -84,15 +84,13 @@ class Vehicles:
                 recheck()
                 return None
             self._current_row(target)
-            found, schedule = command_client._session.read_verified_vin(
+            found, value = command_client._session.read_verified_vin(
                 target.vin, verify_membership=membership, read=read)
             recheck()
             if not found:
                 raise ToolError(Error.NOT_FOUND)
             self._current_row(target)
-            if not isinstance(schedule, list) or not all(isinstance(item, dict) for item in schedule):
-                raise ValueError
-            return schedule
+            return value
         except ProofRejected:
             raise ToolError(Error.NOT_READY) from None
         except (OSError, TransportError, LeapmotorApiError, ValueError, KeyError, TypeError):
@@ -176,10 +174,17 @@ class Vehicles:
                 self._proof(proof)
             return result
 
-    def read_climate_schedule(self, vehicle_id):
+    def read_provider(self, vehicle_id, provider):
+        """Run a bounded read with the verified VIN and a call-local native reader."""
         if demo.is_demo():
             raise ToolError(Error.INTEGRATION_UNAVAILABLE)
         proof = self._proof()
         if proof.expires_at <= time.time():
             raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-        return self._refresh(proof, target=self._target(proof.binding, vehicle_id))
+        return self._refresh(proof, target=self._target(proof.binding, vehicle_id), provider=provider)
+
+    def read_climate_schedule(self, vehicle_id):
+        schedule = self.read_provider(vehicle_id, ReadOnlyBridge.get_climate_schedule)
+        if not isinstance(schedule, list) or not all(isinstance(item, dict) for item in schedule):
+            raise ToolError(Error.INTEGRATION_UNAVAILABLE)
+        return schedule
