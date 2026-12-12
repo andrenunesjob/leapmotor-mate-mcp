@@ -43,3 +43,9 @@ def observe_list(username, user_id, data, observed_at):
             vins.add(vin)
     binding = account_binding(hashlib.sha256(username.encode()).hexdigest(), user_id)
     replace_members(Store(state_dir()), binding, vins, observed_at.astimezone(timezone.utc).isoformat(timespec='microseconds'))
+
+
+def register_observer():
+    """Called only by fork entry points, after Mate configures its runtime."""
+    import api_v2_bridge
+    api_v2_bridge.vehicle_list_observer = observe_list
