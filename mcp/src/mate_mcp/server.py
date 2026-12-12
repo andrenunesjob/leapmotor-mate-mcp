@@ -1,5 +1,7 @@
 import json
 from datetime import timedelta
+from importlib import import_module
+from inspect import iscoroutinefunction
 
 import anyio
 import jsonschema
@@ -7,7 +9,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.shared.exceptions import McpError
 
-from .catalog import CATALOG
+from .catalog import CATALOG, OPERATIONS
 from .config import require_scope
 from .results import Error, Outcome, ToolError
 from .tools import mate_list_vehicles
@@ -15,6 +17,8 @@ from .vehicles import Vehicles
 
 
 def result(payload, *, error=False, text=None):
+    if any(key in payload for key in ("cursor", "next_cursor", "confirmation_token")) and not (text and text.strip()):
+        raise ToolError(Error.INTEGRATION_UNAVAILABLE)
     return types.CallToolResult(isError=error, structuredContent=payload,
                                 content=[types.TextContent(type="text", text=text or json.dumps(payload))])
 
@@ -38,11 +42,73 @@ _PROBES = {
 }
 
 
+class Adapter:
+    """Bind one implemented catalog tool to its schemas and a single execution path."""
+
+    def __init__(self, tool, list_vehicles):
+        module = import_module(f".tools.{tool.name}", __package__)
+        self.definition = getattr(module, "DEFINITION", None)
+        if not isinstance(self.definition, types.Tool) or self.definition.name != tool.name:
+            raise ValueError(f"Missing or mismatched definition for {tool.name}")
+        self.inputs = jsonschema.Draft202012Validator(self.definition.inputSchema)
+        self.outputs = jsonschema.Draft202012Validator(self.definition.outputSchema)
+        self.available = getattr(module, "available", None)
+        self.invoke = list_vehicles if module is mate_list_vehicles else getattr(module, "invoke", None)
+        self.invoke_async = getattr(module, "invoke_async", None)
+        if (self.invoke is None) == (self.invoke_async is None) or (
+            self.invoke is not None and (not callable(self.invoke) or iscoroutinefunction(self.invoke))
+        ) or (self.invoke_async is not None and not iscoroutinefunction(self.invoke_async)):
+            raise ValueError(f"Expected one handler for {tool.name}")
+        self.operations = {op.action: (key, op) for key, op in OPERATIONS.items() if op.tool.name == tool.name}
+
+    def visible(self, config, principal):
+        return any(op.scope in principal.scopes and (config.control_enabled or op.scope not in {"control", "admin"})
+                   for _, op in self.operations.values()) and self.enabled(config, principal)
+
+    def enabled(self, config, principal):
+        return self.available is None or self.available(config, principal)
+
+    async def call(self, app, context, config, principal, arguments):
+        selectors = [arguments[key] for key in ("action", "view") if key in arguments]
+        if len(selectors) > 1 or (selectors and not isinstance(selectors[0], str)):
+            raise ToolError(Error.INVALID_ARGUMENT)
+        operation = self.operations.get(selectors[0] if selectors else None)
+        if operation is None:
+            raise ToolError(Error.INVALID_ARGUMENT)
+        key, op = operation
+        require_scope(config, principal.scopes, op.scope)
+        if not self.enabled(config, principal):
+            raise ToolError(Error.NOT_FOUND)
+        if not self.inputs.is_valid(arguments):
+            raise ToolError(Error.INVALID_ARGUMENT)
+        if self.invoke_async is not None:
+            response = await self.invoke_async(app, context, principal, arguments)
+        else:
+            # Synchronous reads have no way to ask for consent. Fail closed on an override.
+            if config.confirm.get(key, op.confirmation):
+                raise ToolError(Error.FORBIDDEN)
+            payload, fallback = await anyio.to_thread.run_sync(
+                self.invoke, app, context.request.scope, principal, arguments)
+            if isinstance(fallback, (types.ImageContent, types.EmbeddedResource)):
+                response = types.CallToolResult(content=[fallback], structuredContent=payload)
+            else:
+                response = result(payload, text=fallback)
+        if not response.isError and not self.outputs.is_valid(response.structuredContent):
+            raise ToolError(Error.INTEGRATION_UNAVAILABLE)
+        return response
+
+
 class MateServer(Server):
     def __init__(self, app, list_vehicles):
         super().__init__("LeapMotor Mate MCP", "0.1.0")
         self.app = app
         self.list_vehicles = list_vehicles
+        self.adapters = {}
+        for name, tool in CATALOG.items():
+            if tool.implemented:
+                if name != tool.name or tool.name in self.adapters:
+                    raise ValueError(f"Invalid catalog entry for {name}")
+                self.adapters[name] = Adapter(tool, self._list_vehicles)
         self.request_handlers[types.ListToolsRequest] = self._list
         self.request_handlers[types.CallToolRequest] = self._call
 
@@ -52,6 +118,8 @@ class MateServer(Server):
         exchange = context.scope.get("mate_mcp.exchange") if context is not None else None
         if exchange is None:
             return await super()._handle_message(message, session, lifespan_context, raise_exceptions)
+        if exchange.start_gate is not None:
+            exchange.start_gate.bind(message)
         exchange.running = True
         try:
             with anyio.CancelScope() as cancel:
@@ -64,39 +132,36 @@ class MateServer(Server):
             exchange.worker_finished = True
             self.app.worker_finished(context.scope)
 
+    def _list_vehicles(self, app, scope, principal, arguments):
+        read = self.list_vehicles or Vehicles(app.store).list
+        return mate_list_vehicles.project(*read()), None
+
     async def _list(self, _):
-        config, _ = self.app.authorize_context(self.request_context.request.scope)
-        tools = list(_PROBES.values()) if config.probe else [mate_list_vehicles.DEFINITION]
+        config, principal = self.app.authorize_context(self.request_context.request.scope)
+        tools = list(_PROBES.values()) if config.probe else [
+            adapter.definition for adapter in self.adapters.values() if adapter.visible(config, principal)
+        ]
         return types.ServerResult(types.ListToolsResult(tools=tools))
 
     async def _call(self, request):
         context = self.request_context
-        scope = context.request.scope
         try:
-            config, principal = self.app.authorize_context(scope)
+            config, principal = self.app.authorize_context(context.request.scope)
             name = request.params.name
+            arguments = request.params.arguments or {}
             if config.probe:
                 tool = _PROBES.get(name)
-                needed = "read"
-            elif name == mate_list_vehicles.DEFINITION.name and CATALOG[name].implemented:
-                tool, needed = mate_list_vehicles.DEFINITION, CATALOG[name].scope
-            else:
-                tool, needed = None, "read"
-            if tool is None:
-                raise ToolError(Error.NOT_FOUND)
-            require_scope(config, principal.scopes, needed)
-            arguments = request.params.arguments or {}
-            if not jsonschema.Draft202012Validator(tool.inputSchema).is_valid(arguments):
-                raise ToolError(Error.INVALID_ARGUMENT)
-            if config.probe:
+                if tool is None:
+                    raise ToolError(Error.NOT_FOUND)
+                require_scope(config, principal.scopes, "read")
+                if not jsonschema.Draft202012Validator(tool.inputSchema).is_valid(arguments):
+                    raise ToolError(Error.INVALID_ARGUMENT)
                 response = await self._probe(name, arguments, context)
             else:
-                read = self.list_vehicles or Vehicles(self.app.store).list
-                rows, source = await anyio.to_thread.run_sync(read)
-                payload = mate_list_vehicles.project(rows, source)
-                if not jsonschema.Draft202012Validator(tool.outputSchema).is_valid(payload):
-                    raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-                response = result(payload)
+                adapter = self.adapters.get(name)
+                if adapter is None:
+                    raise ToolError(Error.NOT_FOUND)
+                response = await adapter.call(self.app, context, config, principal, arguments)
         except ToolError as error:
             response = result(error.details, error=True)
         except Exception:
