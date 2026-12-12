@@ -145,6 +145,12 @@ def page(req, rows, card, *, name='items', oldest=False):
 
 def collection(req, rows, card, total, drawer):
     args = req.args
+    # Each independent fold traverses the pieces again, even on a one-item page.
+    if args['view'] in ('calendar', 'search'):
+        folds = 2 if args['view'] == 'calendar' and args.get('day') != args.get('to_day', args.get('day')) else 1
+        if args['view'] == 'calendar' and 'day' not in args:
+            folds = 2
+        req.budget.visit(folds * sum(r['merged_count'] for r in rows))
     if args['view'] == 'search':
         req.payload['search_total'] = total(rows)
     if args['view'] == 'calendar':
@@ -236,6 +242,7 @@ def curve(req, parent, children):
     data = mate.get_charge_power_curve(args['charge_id'], **{k: args[k] for k in WINDOW if k in args})
     times = list(map(utc, data['times']))
     count = len(times)
+    req.budget.visit(count)
     breaks = set()
     if args['charge_id'] == parent['id']:
         for piece in [parent, *children]:

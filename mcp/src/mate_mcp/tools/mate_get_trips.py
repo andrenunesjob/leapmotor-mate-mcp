@@ -168,7 +168,8 @@ def tracks(req, ids, cap):
             {where} ORDER BY trip_id,recorded_at,id''', (*batch, *params)):
             points.setdefault(row['trip_id'], []).append(row)
         for key in batch:
-            if key in points:
+            if key in points and (req.args['view'] == 'route' or len(points[key]) >= 2):
+                req.budget.visit(len(points[key]))
                 tracks.append(mate._split_track_gaps(points[key]))
     needed = set()
     for track in tracks:
@@ -190,7 +191,7 @@ def _map(req):
     pieces = [p for root, children in req.groups('trips') for p in [root, *children]]
     pieces.sort(key=lambda t: t['started_at'] or '', reverse=True)
     shown = _setting('map_trips_shown', 0)
-    tracks(req, [p['id'] for p in pieces[:shown or None]], 5000)
+    tracks(req, sorted(p['id'] for p in pieces[:shown or None]), 5000)
     pairs = list(req.groups('charges'))
     ids = {p['id'] for root, children in pairs for p in [root, *children]}
     home = mate._learned_wallbox_location(req.target.local_id, allowed=ids)
@@ -220,7 +221,7 @@ def _trips(req):
                 req.payload['reason'] = 'Route comparisons require location.'
                 return None
             allowed = {r['id'] for r, _ in req.groups('trips')}
-            rows = mate.get_similar_trips(root['id'], allowed=allowed)
+            rows = mate.get_similar_trips(root['id'], allowed=allowed, budget=req.budget)
             return page(req, rows, lambda _, r: timed(r, SIMILAR['properties']), oldest=True)
         inputs = TripInputs(req, [(root, children)])
         row = mate.get_trip_detail(root['id'], history=inputs)

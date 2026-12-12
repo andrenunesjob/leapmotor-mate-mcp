@@ -8423,7 +8423,7 @@ _SIMILAR_TRIP_OVERLAP_THRESHOLD = 0.7    # ≥70% cell overlap → same road, no
 
 
 def _route_geohash_cells(db, trip_id: int, step_km: float = _SIMILAR_TRIP_STEP_KM,
-                          precision: int = _SIMILAR_TRIP_GEOHASH_PRECISION) -> set:
+                          precision: int = _SIMILAR_TRIP_GEOHASH_PRECISION, *, budget=None) -> set:
     """Geohash cells covering a trip's route, sampled every step_km ALONG THE PATH — not
     just at however-often the poller happened to record a point (polling cadence varies
     with speed/signal, so raw points alone would over-sample a slow crawl through town and
@@ -8451,6 +8451,8 @@ def _route_geohash_cells(db, trip_id: int, step_km: float = _SIMILAR_TRIP_STEP_K
             continue
         seg_end = cum + seg
         while next_sample <= seg_end:
+            if budget is not None:
+                budget.visit()
             frac = (next_sample - cum) / seg
             ilat = lat1 + (lat2 - lat1) * frac
             ilon = lon1 + (lon2 - lon1) * frac
@@ -8473,7 +8475,7 @@ def _jaccard(a: set, b: set) -> float:
 
 
 def get_similar_trips(trip_id: int, overlap_threshold: float = _SIMILAR_TRIP_OVERLAP_THRESHOLD,
-                      *, allowed=None) -> list[dict]:
+                      *, allowed=None, budget=None) -> list[dict]:
     """Other trips on the SAME route as `trip_id` — same direction only (start≈start,
     end≈end); a return trip is deliberately a SEPARATE group by default, since consumption
     and traffic often differ by direction (e.g. one leg uphill, the other downhill). Two
@@ -8502,7 +8504,7 @@ def get_similar_trips(trip_id: int, overlap_threshold: float = _SIMILAR_TRIP_OVE
     if row.get("start_lat") is None or row.get("end_lat") is None:
         return []
 
-    my_cells = _route_geohash_cells(db, parent_id)
+    my_cells = _route_geohash_cells(db, parent_id, budget=budget)
     if not my_cells:
         return []   # no GPS trace on THIS trip → nothing to validate a match against
 
@@ -8524,7 +8526,10 @@ def get_similar_trips(trip_id: int, overlap_threshold: float = _SIMILAR_TRIP_OVE
         c = dict(c)
         if allowed is not None and c['id'] not in allowed:
             continue
-        overlap = _jaccard(my_cells, _route_geohash_cells(db, c["id"]))
+        cells = _route_geohash_cells(db, c["id"], budget=budget)
+        if budget is not None:
+            budget.visit(len(my_cells) + len(cells))
+        overlap = _jaccard(my_cells, cells)
         if overlap < overlap_threshold:
             continue
         c["overlap_pct"] = round(overlap * 100)
