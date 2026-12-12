@@ -353,6 +353,7 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 | `web/command_client.py:LeapmotorSession.refresh_membership` | 01 | Runs the membership-only callback under the native session lock, without selecting a car. |
 | `web/command_client.py:LeapmotorSession.read_verified_vin` | 01 | Holds the existing native session lock across authoritative membership and a call-local read with the exact VIN. Never calls `_target` or mutates `_api`. |
 | `run.sh`: fork dispatch immediately after `DEMO_ACTIVE` derivation | 01 | Select the fork supervisor only for the fork image; preserve upstream setup, flags, and unchanged standard launch/supervision. |
+| `web/db_reader.py:polling_summary` | 02 | Optional vehicle filter for MCP. Preserve all-vehicle default for browser diagnostics and shared login counts. |
 | `web/command_client.py:LeapmotorSession.get_fresh_signals`, `get_car_picture`, `get_car_picture_package` | 02 | Strict read variants of signals and pictures. PR 09 consumes the status boundary without editing these readers. |
 | `web/db_reader.py:get_trip_detail`, `get_trip_track`, `get_trip_route`, `get_charge`, `get_charge_power_curve`, `search_trips`, `search_charges`; `web/main.py:_trips_search_ctx` | 03 | Read-side vehicle/record scoping and scoped search; later write/export PRs use the same read contract without editing these readers. |
 | `web/command_client.py:LeapmotorSession.get_energy_breakdown`, `get_energy_breakdown_range`, `get_consumption_rank`, `get_cumulative_summary`, `get_plugin_consumption` | 04 | Strict refresh variants for energy, cumulative, rank and plugin results; range refresh supports energy periods and report cloud comparison. Cached reads stay local. |
@@ -382,3 +383,11 @@ If later inspection finds a needed extraction not assigned here, the coordinator
 | `NewAPIClient._apply_session`, `_wire`, `MateClientCompatibility.get_climate_schedule`, `_appointments` | Exact saved proof, one complete account list, explicit VIN read, typed native schedule | Serialized under `read_verified_vin`. Read-only opt-in fork bridge; no forced login, renewal, native diagnostics, certificate/device creation or invalidation writes. | `test_pr01_targeting.py` |
 | `demo.is_demo` | Fork inherits native demo flag | Only selected demo database rows; isolated membership namespace and no cloud calls. | `test_pr01_socket.py`, upstream `test_demo.py` |
 | `web/main.py:app`, `_web_listen_host`, `_KEEP_ALIVE_S`; `run.sh` | Native serving app, host, port and keep-alive settings | One native lifespan; browser middleware receives original browser routes; fork transport has independently authenticated raw ASGI ingress. | `test_pr01_transport.py` |
+
+## Adapter dependencies for PR 02
+
+| Symbols | Contract and side effects | Evidence |
+| --- | --- | --- |
+| `db_reader.get_latest_status`, `data_link`, `polling_summary`, `open_trip`, `open_charge`, `open_charge_session_energy`, `get_tyre_pressure_days`, `get_v2l_status` | Read on one vehicle-scoped worker. Pass the local ID to polling explicitly. Project sensor values and omit location without its scope. | `test_pr02_reads.py` |
+| `db_reader.get_vehicle`, `is_reev_car`, `get_battery_capacity_kwh`, `get_soh_reference_kwh`, `get_battery_health`, `get_vampire_drain`, `get_last_full_charge`, `capability_profile.is_shown` | Local measurements and configured settings in the same scope. Never return the settings dictionary or VIN. | `test_pr02_reads.py` |
+| `ReadOnlyBridge.live_readings`, `picture_package`, `command_client._named_fields_to_signal`, `main._parse_vehicle_status` | Explicit provider reads under the native session lock after membership refresh. Only the projected signals or bounded static PNG leave the worker. | `test_pr02_provider.py`, `test_pr02_reads.py` |
