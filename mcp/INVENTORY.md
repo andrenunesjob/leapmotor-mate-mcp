@@ -350,7 +350,7 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 
 | Symbol | Exclusive change owner | Contract |
 | --- | --- | --- |
-| `poller/mate_api_runtime/api_v2_bridge.py:NewAPIClient._wire` | Coordinator | Fork-only observation after native acceptance of a complete vehicle list. No change to scheduling or requests. |
+| `poller/mate_api_runtime/api_v2_bridge.py:NewAPIClient._wire` | Coordinator | Fork web and poller entry points register the optional observer. Desktop has no MCP dependency. Observe only after native acceptance of a complete vehicle list. No change to scheduling or requests. |
 | `web/command_client.py:LeapmotorSession.refresh_membership`, `read_verified_vin` | 01 | Historical helpers excluded from MCP reads. |
 | `web/db_reader.py:polling_summary` | 02 | Optional vehicle filter for MCP. Preserve all-vehicle default for browser diagnostics and shared login counts. |
 | `run.sh`: fork dispatch immediately after `DEMO_ACTIVE` derivation | 01 | Select the fork supervisor only for the fork image; preserve upstream setup, flags, and unchanged standard launch/supervision. |

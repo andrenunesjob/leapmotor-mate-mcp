@@ -93,7 +93,7 @@ class Supervisor:
             self.reap()
             if code:
                 log("installation not prepared before start; native services will retry")
-            self.start("poller", [str(ROOT / "poller" / "main.py")], poll_env)
+            self.start("poller", ["-m", "mate_mcp.poller"], poll_env)
         self.start("web", ["-m", "mate_mcp.serve"], web_env)
         _, code = self.wait_first()
         return code

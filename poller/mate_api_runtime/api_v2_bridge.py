@@ -106,6 +106,9 @@ OLD_STATUS_PATH = '/carownerservice/oversea/vehicle/v1/status/get/'
 _OLD_STATUS_MODEL = re.compile(r'[a-z0-9]{2,8}')
 log = logging.getLogger('mate.cloud')
 
+# Optional consumer registered by the embedding application before startup.
+vehicle_list_observer = None
+
 
 def _loggable(value):
     """What a command carried, as the log shows it: everything but what `_UNLOGGED` names."""
@@ -298,14 +301,14 @@ class NewAPIClient(MateClientCompatibility):
             raise LeapmotorApiError('Picture endpoint did not return a ZIP')
         # Observe only the native complete list. The request's identity is still
         # protected by read()'s session lock. Bookkeeping must not disrupt Mate.
-        if (path == '/app/app-global-service/v1/vehicle/list' and method == 'GET' and not body
-                and origin == GLOBAL_ORIGIN and not login and os.environ.get('MATE_MCP_FORK') == '1'):
+        observer = vehicle_list_observer
+        if (observer is not None and path == '/app/app-global-service/v1/vehicle/list'
+                and method == 'GET' and not body and origin == GLOBAL_ORIGIN and not login):
             observed_at = datetime.now(timezone.utc)
             try:
-                from mate_mcp.membership import observe_list
-                observe_list(self.username, self.user_id, envelope.get('data'), observed_at)
+                observer(self.username, self.user_id, envelope.get('data'), observed_at)
             except Exception:
-                log.warning('MCP membership snapshot unavailable')
+                log.warning('Vehicle list observer unavailable')
         return envelope, response
 
     def _session_row(self, session):

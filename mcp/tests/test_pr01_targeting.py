@@ -118,7 +118,7 @@ def test_native_successful_wire_only_and_removal(tmp_path, native, monkeypatch):
     from mate_mcp.vehicles import Vehicles
 
     monkeypatch.setenv("MATE_MCP_DIR", str(tmp_path / "mcp"))
-    monkeypatch.delenv("MATE_MCP_FORK", raising=False)
+    monkeypatch.setattr(bridge, "vehicle_list_observer", None)
     vehicles = Vehicles(Store(tmp_path / "mcp"))
     client = object.__new__(bridge.NewAPIClient)
     client.username = client.user_id = "fixture-a"
@@ -139,7 +139,8 @@ def test_native_successful_wire_only_and_removal(tmp_path, native, monkeypatch):
     native_list(full)
     with pytest.raises(ToolError, match="not_ready"):
         vehicles.list()
-    monkeypatch.setenv("MATE_MCP_FORK", "1")
+    from mate_mcp.membership import register_observer
+    register_observer()
     native_list(full)
     rows, _ = vehicles.list()
     assert len(rows) == 2 and calls == ["GET", "GET"]
@@ -161,7 +162,7 @@ def test_native_successful_wire_only_and_removal(tmp_path, native, monkeypatch):
     def storage_failure(*args):
         raise OSError("fixture")
 
-    monkeypatch.setattr("mate_mcp.membership.observe_list", storage_failure)
+    monkeypatch.setattr(bridge, "vehicle_list_observer", storage_failure)
     native_list({"bindcars": [], "sharedcars": []})
     assert [r["vehicle_id"] for r in vehicles.list()[0]] == [r["vehicle_id"] for r in rows]
 
