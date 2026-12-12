@@ -52,6 +52,22 @@ def test_filtered_ties_and_intervening_insert(page):
     assert seen == [6, 5, 4, 3, 2, 1]
 
 
+def test_high_water_excludes_backdated_rows_and_bounds_page_size(page):
+    read, app, _ = page
+    with app.store.connect() as db:
+        db.executemany("INSERT INTO audit (at, operation, outcome, summary) VALUES (?, 'list_vehicles', 'done', 'x')",
+                       [(i,) for i in range(200, 400)])
+    first = read({})
+    assert len(first['items']) == 50
+    with app.store.connect() as db:
+        db.execute("INSERT INTO audit (at, operation, outcome, summary, mate_log_id) "
+                   "VALUES (250, 'list_vehicles', 'done', 'x', 999)")
+    last = read({'cursor': first['next_cursor'], 'limit': 200})
+    assert len(last['items']) == 161 and 'next_cursor' not in last
+    assert all(row['mate_log_id'] != 999 for row in last['items'])
+    assert len(read({'limit': 200})['items']) == 200
+
+
 def test_projection_ignores_untrusted_legacy_fields_and_auth_rows(page):
     read, app, key = page
     with app.store.connect() as db:
