@@ -163,10 +163,9 @@ for edition in standard fork; do
   mkdir -p "$data"
   touch "$data/broker-enabled"
   printf 'listener 18883 127.0.0.1\nallow_anonymous true\npersistence false\n' > "$data/mosquitto.conf"
-  membership_fixture=()
-  if [[ "$edition" = fork ]]; then membership_fixture=(-e MATE_TEST_MCP_MEMBERSHIP=1); fi
-  start "$target" "$image" "$data" -e MATE_AUTH_PASSWORD=isolated-fixture-password -e LEAPMOTOR_USER=synthetic \
-    "${membership_fixture[@]}"
+  automation_env=(-e MATE_AUTH_PASSWORD=isolated-fixture-password -e LEAPMOTOR_USER=synthetic)
+  if [[ "$edition" = fork ]]; then automation_env+=(-e MATE_TEST_MCP_MEMBERSHIP=1); fi
+  start "$target" "$image" "$data" "${automation_env[@]}"
   containers+=("$broker")
   docker run -d --name "$broker" --network "container:$target" --security-opt no-new-privileges --cap-drop ALL \
     -v "$data/mosquitto.conf:/fixture/mosquitto.conf:ro" "$companion" mosquitto -c /fixture/mosquitto.conf >/dev/null
