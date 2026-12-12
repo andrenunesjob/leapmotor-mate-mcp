@@ -721,6 +721,43 @@ def _drop_read_connection():
             pass
 
 
+@contextlib.contextmanager
+def history_snapshot(budget):
+    """Pin nested readers to one transaction, distinct from the thread's browser connection."""
+    import weakref
+
+    if getattr(_read_connections, 'snapshot', None) is not None:
+        raise RuntimeError('nested history snapshot')
+    cursors = weakref.WeakSet()
+
+    class Snapshot(_SharedRead):
+        def execute(self, *args, **kwargs):
+            cursor = self._inner.cursor()
+            cursors.add(cursor)
+            return cursor.execute(*args, **kwargs)
+
+    def counted(cursor, values):
+        budget.visit()
+        return sqlite3.Row(cursor, values)
+
+    uri = Path(DB_PATH).resolve().as_uri() + '?mode=ro'
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.row_factory = counted
+        conn.set_progress_handler(budget.step, 100)
+        db = _read_connections.snapshot = Snapshot(conn)
+        try:
+            db.execute('BEGIN').close()
+            yield db
+        finally:
+            try:
+                for cursor in list(cursors):
+                    cursor.close()
+            finally:
+                conn.set_progress_handler(None, 0)
+                del _read_connections.snapshot
+                conn.rollback()
+
+
 def _get():
     """This thread's read connection to `DB_PATH`, opened once.
 
@@ -730,6 +767,9 @@ def _get():
     file that was replaced under it, and would never say so. The `stat` costs about a microsecond
     against the ~30 the connection costs.
     """
+    snapshot = getattr(_read_connections, 'snapshot', None)
+    if snapshot is not None:
+        return snapshot
     path = DB_PATH
     try:
         info = os.stat(path)
