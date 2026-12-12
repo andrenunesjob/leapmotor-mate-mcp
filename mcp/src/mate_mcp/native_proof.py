@@ -7,7 +7,7 @@ import os
 import sqlite3
 import time
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import api_v2_bridge as bridge
@@ -15,10 +15,8 @@ import crypto
 import db_reader
 from cryptography.fernet import Fernet, InvalidToken
 
+from .membership import account_binding
 from .results import Error, ToolError
-
-
-_LIST = "/app/app-global-service/v1/vehicle/list"
 
 
 @dataclass(frozen=True)
@@ -27,7 +25,6 @@ class Proof:
     generation: str
     proof_id: str
     expires_at: float
-    saved: dict = field(repr=False, compare=False)
 
 
 def current_proof() -> Proof:
@@ -57,58 +54,8 @@ def current_proof() -> Proof:
                 raise ValueError
         if len(base64.b64decode(saved["key"], validate=True)) != 32:
             raise ValueError
-        binding = hashlib.sha256(f"{user_hash}\n{user_id}".encode()).hexdigest()
+        binding = account_binding(user_hash, user_id)
         return Proof(binding, hashlib.sha256(raw.encode()).hexdigest(),
-                     hashlib.sha256(saved["token"].encode()).hexdigest(), expiry, saved)
+                     hashlib.sha256(saved["token"].encode()).hexdigest(), expiry)
     except (OSError, sqlite3.Error, InvalidToken, KeyError, TypeError, ValueError, OverflowError):
         raise ToolError(Error.NOT_READY) from None
-
-
-class ProofRejected(Exception):
-    pass
-
-
-class ReadOnlyBridge(bridge.NewAPIClient):
-    def __init__(self, proof: Proof, recheck, reject):
-        # NewAPIClient.__init__ may persist a device ID. Only initialize the wire fields
-        # _apply_session/read need; never create a native client or load a password.
-        self.language = "en-US"
-        self._routes = {}
-        self._recheck = recheck
-        self._reject = reject
-        self._transport = bridge.UrllibTransport(
-            Path(bridge.__file__).with_name("leapmotor-appsubca-public.pem"), bridge.ALLOWED_HOSTS)
-        self._apply_session(proof.saved)
-
-    def login(self):
-        raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-
-    def _audit(self, *args):
-        return None
-
-    def _invalidate_session(self, rejected_token):
-        self._reject()
-        raise ProofRejected
-
-    def read(self, path, body, *, origin=bridge.CENTER_ORIGIN, method="POST", form=False, cartype="B10"):
-        if path not in {_LIST, bridge.GET_APPOINTMENT_PATH}:
-            raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-        if self._recheck().expires_at <= time.time():
-            raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-        return self._wire(origin, path, body, method=method, form=form, cartype=cartype)[0]
-
-    def membership(self) -> frozenset[str]:
-        data = self.read(_LIST, {}, origin=bridge.GLOBAL_ORIGIN, method="GET").get("data")
-        if not isinstance(data, dict):
-            raise ValueError("membership unavailable")
-        vins = set()
-        for name in ("bindcars", "sharedcars"):
-            rows = data.get(name)
-            if not isinstance(rows, list):
-                raise ValueError("membership incomplete")
-            for row in rows:
-                vin = row.get("vin") if isinstance(row, dict) else None
-                if not isinstance(vin, str) or not vin or vin != vin.strip():
-                    raise ValueError("membership incomplete")
-                vins.add(vin)
-        return frozenset(vins)
