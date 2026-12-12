@@ -4748,7 +4748,7 @@ def _poll_cell(outcome, frame_age_s) -> str:
     return "current" if int(frame_age_s) < LINK_FRESH_S else "old"
 
 
-def polling_summary(now: Optional[float] = None) -> dict:
+def polling_summary(now: Optional[float] = None, *, vehicle_id: Optional[int] = None) -> dict:
     """What the poller has been getting, for Diagnostics and the bundle.
 
     `strip`: the last 24 h as 288 windows of five minutes of wall clock, each {cell, from, to}:
@@ -4763,8 +4763,9 @@ def polling_summary(now: Optional[float] = None) -> dict:
     db = _get()
     rows = [dict(r) for r in db.execute(
         "SELECT at, kind, outcome, frame_age_s, process FROM poll_log "
-        "WHERE at >= ? ORDER BY id",
-        ((datetime.fromtimestamp(now, timezone.utc) - timedelta(days=8)).isoformat(),)).fetchall()]
+        "WHERE at >= ? AND (? IS NULL OR kind = 'login' OR vehicle_id = ?) ORDER BY id",
+        ((datetime.fromtimestamp(now, timezone.utc) - timedelta(days=8)).isoformat(),
+         vehicle_id, vehicle_id)).fetchall()]
     polls, logins = [], []
     for r in rows:
         try:

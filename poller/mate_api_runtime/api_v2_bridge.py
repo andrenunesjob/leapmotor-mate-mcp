@@ -296,6 +296,16 @@ class NewAPIClient(MateClientCompatibility):
             raise _rejection(response.status, codes)
         if binary:
             raise LeapmotorApiError('Picture endpoint did not return a ZIP')
+        # Observe only the native complete list. The request's identity is still
+        # protected by read()'s session lock. Bookkeeping must not disrupt Mate.
+        if (path == '/app/app-global-service/v1/vehicle/list' and method == 'GET' and not body
+                and origin == GLOBAL_ORIGIN and not login and os.environ.get('MATE_MCP_FORK') == '1'):
+            observed_at = datetime.now(timezone.utc)
+            try:
+                from mate_mcp.membership import observe_list
+                observe_list(self.username, self.user_id, envelope.get('data'), observed_at)
+            except Exception:
+                log.warning('MCP membership snapshot unavailable')
         return envelope, response
 
     def _session_row(self, session):
