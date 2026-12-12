@@ -231,7 +231,9 @@ for mode in poller-relaunch concurrent-stop; do
     require_reap "$target" 2
     require_fixtures "$target" 2 2
   else
-    test "$(timeout "$stop_grace" docker wait "$target")" = 0
+    exited() { [[ $(docker inspect -f '{{.State.Status}}' "$target") = exited ]]; }
+    wait_for exited
+    test "$(docker inspect -f '{{.State.ExitCode}}' "$target")" = 0
     printf 'image concurrent-stop: SDK cleanup and reap %ss\n' "$((SECONDS - started))"
     (( SECONDS - started < 24 ))
     require_reap "$target" 1
