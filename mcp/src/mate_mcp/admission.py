@@ -77,6 +77,10 @@ class Exchange:
     elicitation_slot: object = None
     elicitation_id: int | None = None
 
+    def prevent_start(self):
+        if self.start_gate is not None:
+            self.start_gate.cancel()
+
 
 @dataclass(eq=False)
 class Session:
@@ -85,12 +89,14 @@ class Session:
     version: str
     budget: Budget
     initialized_slot: object
+    confirmation_mode: str = "deny"
     initialized: bool = False
     get_open: bool = False
     exchanges: dict[str, Exchange] = field(default_factory=dict)
     expiries: float = 0
 
     def release_exchange(self, exchange):
+        exchange.prevent_start()
         self.budget.release(exchange.elicitation_slot)
         exchange.elicitation_slot = None
         exchange.elicitation_id = None

@@ -124,3 +124,40 @@ def test_registration_rejects_bad_modules(monkeypatch):
     module.DEFINITION.name = "mate_list_vehicles"
     with pytest.raises(ValueError, match=name):
         server.MateServer(None, None)
+
+
+def test_sensitive_results_need_a_safe_summary():
+    from mate_mcp.results import ToolError
+
+    for key in ("next_cursor", "confirmation_token"):
+        with pytest.raises(ToolError, match="integration_unavailable"):
+            server.result({key: "synthetic"}, text="", error=True)
+        assert "synthetic" not in server.result({key: "synthetic"}, text="Next page").content[0].text
+
+
+def test_audit_and_auth_borrow_transaction(tmp_path):
+    import sqlite3
+    from mate_mcp.audit import audit_operation
+    from mate_mcp.results import Outcome
+    from mate_mcp.store import Store
+    from mate_mcp.tokens import authenticate_digest, token_digest
+
+    store = Store(tmp_path)
+    _, secret = create_token(store, "fixture", {"read"})
+    digest = token_digest(secret)
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        principal = authenticate_digest(store, digest, db=db)
+        audit_operation(store, principal, "list_vehicles", Outcome.DONE, db=db)
+        db.execute("UPDATE tokens SET revoked_at=1")
+        assert authenticate_digest(store, digest, db=db) is None
+        with pytest.raises(ValueError):
+            audit_operation(store, principal, "list_vehicles", Outcome.DONE, db=db, event="unsupported")
+        if "event" not in {row[1] for row in db.execute("PRAGMA table_info(audit)")}:
+            with pytest.raises(sqlite3.OperationalError):
+                audit_operation(store, principal, "list_vehicles", Outcome.DONE, db=db, event="request")
+        assert db.execute("SELECT COUNT(*) FROM audit").fetchone()[0] == 1
+        db.rollback()
+    assert authenticate_digest(store, digest) is not None
+    with store.connect() as db:
+        assert not db.execute("SELECT 1 FROM audit").fetchone()
