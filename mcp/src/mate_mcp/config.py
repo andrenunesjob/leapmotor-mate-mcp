@@ -4,7 +4,8 @@ import os
 import re
 import threading
 import tomllib
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -47,6 +48,7 @@ class Config:
     requests_per_minute: int = 60
     team_domain: str = ""
     audience: str = ""
+    rule_generation: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
     confirm: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
 
 
@@ -113,9 +115,10 @@ def _parse(data) -> Config:
 
 
 class ConfigLoader:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, observe=None):
         self.path = directory / "config.toml"
         self._lock = threading.Lock()
+        self._observe = observe
         self._stamp = None
         self._config = Config()
 
@@ -136,7 +139,27 @@ class ConfigLoader:
             except ValueError as exc:
                 log.warning("Invalid MCP config: %s", exc)
                 self._stamp, self._config = stamp, Config()
+            if self._observe is not None and not self._config.rule_generation:
+                active = self._config.enabled and not self._config.probe
+                versions = self._observe(self._config if active else None)
+                self._config = replace(self._config, rule_generation=versions)
             return self._config
+
+    @contextmanager
+    def guard(self, config, operation):
+        """Hold publication only until the executor takes ownership of the effect."""
+        self.read()
+        with self._lock:
+            current = self._config
+            if (not current.enabled or current.probe or current.route != config.route
+                    or current.allowed_hosts != config.allowed_hosts
+                    or current.trusted_proxies != config.trusted_proxies
+                    or current.team_domain != config.team_domain or current.audience != config.audience
+                    or (OPERATIONS[operation].scope in {"control", "admin"} and not current.control_enabled)):
+                raise ToolError(Error.FORBIDDEN)
+            if operation not in current.rule_generation or current.rule_generation[operation] != config.rule_generation.get(operation):
+                raise ToolError(Error.CONFLICT)
+            yield
 
 
 def require_scope(config: Config, scopes: frozenset[str], scope: str) -> None:
