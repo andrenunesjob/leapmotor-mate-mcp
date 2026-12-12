@@ -26,7 +26,7 @@ def definition(name, description):
         "view": view, "vehicle_id": vehicle, "outcome": {"const": "done"},
         "as_of": {"type": "string", "format": "date-time"},
         "membership_verified_at": {"type": "string", "format": "date-time"},
-        "source": {"enum": ["cache", "cloud", "demo"]},
+        "source": {"enum": ["cache", "demo"]},
         "frame_age_s": {"type": ["integer", "null"]},
         "timezone": {"type": "string"}, "units": {"type": "object"},
         "data": {"type": ["object", "null"]},
@@ -52,11 +52,10 @@ def read_vehicle(app, args, reader):
     def read(target):
         status = mate.get_latest_status()
         data, content = reader(target, status, vehicles)
-        cloud = view in {"fresh_signals", "picture"}
         payload = dict(view=view, vehicle_id=target.public_id, outcome="done",
                        membership_verified_at=target.verified_at, as_of=datetime.now(timezone.utc).isoformat(),
-                       source="demo" if demo.is_demo() else "cloud" if cloud else "cache",
-                       frame_age_s=None if cloud else mate._frame_age_s((status or {}).get("frame_ts")),
+                       source="demo" if demo.is_demo() else "cache",
+                       frame_age_s=mate._frame_age_s((status or {}).get("frame_ts")),
                        timezone=str(mate._local_tz()), data=data,
                        units={"temperature": "°C", "pressure": "bar", "soc": "%", "distance": "km",
                               "energy": "kWh", "power": "kW", "speed": "km/h"})

@@ -1,12 +1,9 @@
-import io
 import json
 import sqlite3
 import time
-import zipfile
 from datetime import datetime, timezone
 
 import pytest
-from PIL import Image
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
@@ -15,17 +12,16 @@ from mate_mcp.tokens import create_token
 from mate_mcp.vehicles import Vehicles
 from test_pr01_targeting import native
 from test_pr01_transport import _handshake, _post, _result
-from test_pr02_provider import provider
 
 
 @pytest.fixture
-def reads(provider, tmp_path, monkeypatch):
+def reads(native, tmp_path, monkeypatch):
     import db
     import db_reader
 
     path = tmp_path / "cars.db"
     conn = db.Database(str(path))._conn
-    with sqlite3.connect(provider.path) as source:
+    with sqlite3.connect(native.path) as source:
         for table in ("settings", "vehicles"):
             cols = "key,value" if table == "settings" else "id,vin,car_type"
             conn.executemany(f"INSERT OR REPLACE INTO {table}({cols}) VALUES ({','.join('?' for _ in cols.split(','))})",
@@ -42,9 +38,10 @@ def reads(provider, tmp_path, monkeypatch):
     app = ForkApp(Starlette(), tmp_path / "policy")
     app.loader.path.parent.mkdir()
     app.loader.path.write_text('enabled=true\nallowed_hosts=["mate.test"]\n')
+    native.seed(app.store)
     rows, _ = Vehicles(app.store).list()
     ids = {car["model"]: car["vehicle_id"] for car in rows}
-    provider.cloud.calls.clear()
+    native.cloud.calls.clear()
     with TestClient(app, base_url="http://mate.test") as client:
         sessions = {}
         def call(name, view, model="C10", location=False, **args):
@@ -59,7 +56,7 @@ def reads(provider, tmp_path, monkeypatch):
     conn.close()
 
 
-def test_stored_views_are_scoped(reads, provider):
+def test_stored_views_are_scoped(reads, native):
     call, conn = reads
     for name, views in [("overview", "status live_trip live_charge tyres v2l polling link"),
                         ("vehicle", "info pack tyre_history capabilities"),
@@ -78,21 +75,20 @@ def test_stored_views_are_scoped(reads, provider):
     for car, expected in (("T03", 1), ("C10", 0)):
         polls = call("overview", "polling", car)["structuredContent"]["data"]
         assert sum(d["current"] for d in polls["days"]) == expected
-    assert not provider.cloud.calls
+    assert not native.cloud.calls
     assert conn.execute("SELECT value FROM settings WHERE key='active_vehicle_vin'").fetchone()[0] == "SYNTHETIC_B"
 
 
-def test_explicit_provider_reads(reads, provider):
-    call, _ = reads
+def test_stored_signals_and_unavailable_picture(reads, native):
+    call, conn = reads
     signals = call("vehicle", "fresh_signals", "T03")["structuredContent"]
-    assert signals["data"]["tyres"]["fl"]["bar"] == 2.4
-    assert call("vehicle", "picture", "T03")["structuredContent"]["code"] == "integration_unavailable"
-    package = io.BytesIO()
-    with zipfile.ZipFile(package, "w") as archive:
-        with archive.open("android/xxhdpi/carpic_for_tripsum.png", "w") as png:
-            Image.new("RGB", (4, 4)).save(png, "PNG")
-    provider.picture = package.getvalue()
-    assert call("vehicle", "picture", "T03")["content"][0]["type"] == "image"
+    assert signals["source"] == "cache" and signals["frame_age_s"] >= 7200
+    assert signals["data"]["soc"] == 91 and signals["data"]["observed_at"]
+    assert call("vehicle", "picture", "T03")["structuredContent"]["code"] == "unsupported_capability"
+    conn.execute("DELETE FROM positions WHERE vehicle_id=2")
+    conn.commit()
+    assert call("vehicle", "fresh_signals", "T03")["structuredContent"]["code"] == "not_ready"
+    assert not native.cloud.calls
 
 
 def test_link_status_and_failures_are_separate(reads):

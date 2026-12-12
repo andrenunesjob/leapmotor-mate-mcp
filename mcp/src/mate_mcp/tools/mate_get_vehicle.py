@@ -1,36 +1,14 @@
-import base64
-import io
 import re
-import zipfile
+from datetime import datetime, timezone
 
 import capability_profile
-import command_client
 import db_reader as mate
-import demo
-from mcp import types
-from PIL import Image
 
-from ..native_proof import ReadOnlyBridge
 from ..results import Error, ToolError
-from .mate_get_overview import definition, read_vehicle
+from .mate_get_overview import definition, read_vehicle, select
 
 
-DEFINITION = definition("mate_get_vehicle", "Read model, pack, available features, tyre history or request live signals or a picture.")
-
-
-def _picture(package):
-    try:
-        with zipfile.ZipFile(io.BytesIO(package)) as archive:
-            with archive.open("android/xxhdpi/carpic_for_tripsum.png") as source:
-                image = source.read(1_480_001)
-        if len(image) > 1_480_000:
-            raise ToolError(Error.INVALID_ARGUMENT)
-        with Image.open(io.BytesIO(image), formats=["PNG"]) as png:
-            png.verify()
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile, SyntaxError):
-        raise ToolError(Error.INTEGRATION_UNAVAILABLE) from None
-    return {"mime_type": "image/png"}, types.ImageContent(
-        type="image", mimeType="image/png", data=base64.b64encode(image).decode("ascii"))
+DEFINITION = definition("mate_get_vehicle", "Read stored vehicle details and signals. Pictures are unavailable.")
 
 
 def invoke(app, scope, principal, arguments):
@@ -38,17 +16,16 @@ def invoke(app, scope, principal, arguments):
 
     def read(target, status, vehicles):
         if view == "picture":
-            return _picture(vehicles.read_provider(target.public_id, ReadOnlyBridge.picture_package))
+            raise ToolError(Error.UNSUPPORTED_CAPABILITY)
         if view == "fresh_signals":
-            if demo.is_demo():
-                return demo.vehicle_status(mate), None
-            from main import _parse_vehicle_status
-
-            live = vehicles.read_provider(target.public_id, ReadOnlyBridge.live_readings)
-            signals = live.get("signal") or command_client._named_fields_to_signal(live)
-            if not isinstance(signals, dict) or not signals:
-                raise ToolError(Error.INTEGRATION_UNAVAILABLE)
-            return _parse_vehicle_status(signals, target.vin), None
+            if not status or mate._frame_age_s(status.get("frame_ts")) is None:
+                raise ToolError(Error.NOT_READY)
+            signals = select(status, "soc range_km odometer_km speed_kmh outside_temp inside_temp "
+                                     "tire_fl_bar tire_fr_bar tire_rl_bar tire_rr_bar")
+            if all(value is None for value in signals.values()):
+                raise ToolError(Error.NOT_READY)
+            signals["observed_at"] = datetime.fromtimestamp(int(status["frame_ts"]) / 1000, timezone.utc)
+            return signals, None
         if view == "tyre_history":
             return {"days": mate.get_tyre_pressure_days(arguments.get("days", 30))}, None
         if view == "pack":
