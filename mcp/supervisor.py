@@ -75,7 +75,7 @@ class Supervisor:
     def cycle(self, demo_active):
         data = Path(os.environ["DB_PATH"]).parent
         web_env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "web"), str(ROOT / "mcp" / "src")))}
-        poll_env = {**os.environ, "PYTHONPATH": str(ROOT / "poller")}
+        poll_env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "poller"), str(ROOT / "mcp" / "src")))}
         if demo_active:
             demo_env = {"MATE_DEMO": "1", "DB_PATH": str(data / "demo.db")}
             seed = self.start("demo-seed", [str(ROOT / "poller" / "seed_demo.py")], {**poll_env, **demo_env})

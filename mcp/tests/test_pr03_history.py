@@ -36,6 +36,7 @@ def history(native, tmp_path, monkeypatch):
     ''')
     monkeypatch.setattr(db_reader, 'DB_PATH', str(path))
     app = SimpleNamespace(store=Store(tmp_path / 'policy'))
+    native.seed(app.store)
     rows, _ = Vehicles(app.store).list()
     native.cloud.calls.clear()
     principal = Principal('test', 'fixture', frozenset({'read'}), False)
