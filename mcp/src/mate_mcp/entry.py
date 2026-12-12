@@ -20,6 +20,7 @@ from starlette.responses import JSONResponse, Response
 from .admission import Budget, Exchange, Session, post_key
 from .auth import origin_allowed, request_credential, source_address
 from .config import ConfigLoader
+from .confirm import StartGate, mode_for
 from .results import Error, ToolError
 from .server import MateServer, result
 from .store import Store
@@ -179,7 +180,7 @@ class ForkApp:
             raise ProtocolError(403)
         return config
 
-    def authorize_context(self, scope):
+    def authorize_context(self, scope, *, db=None):
         if self.shutdown_started:
             raise ToolError(Error.FORBIDDEN)
         try:
@@ -187,7 +188,7 @@ class ForkApp:
         except ProtocolError:
             raise ToolError(Error.FORBIDDEN) from None
         credential = scope["mate_mcp.credential"]
-        principal = authenticate_digest(self.store, credential.digest)
+        principal = authenticate_digest(self.store, credential.digest, db=db)
         if principal is None:
             raise ToolError(Error.FORBIDDEN)
         return config, principal
@@ -331,6 +332,8 @@ class ForkApp:
             await response(scope, receive, send)
             return
 
+        if exchange is not None and exchange.method == "tools/call":
+            exchange.start_gate = StartGate()
         scope["mate_mcp.session"] = session
         scope["mate_mcp.exchange"] = exchange
         # SDK stream handling has no use for the bearer after admission.
@@ -369,8 +372,12 @@ class ForkApp:
                         if initializing and exchange.response_seen and sdk_id:
                             negotiated = frame.get("result", {}).get("protocolVersion")
                             if negotiated in SUPPORTED_PROTOCOL_VERSIONS:
-                                self.sessions[sdk_id] = Session(sdk_id, credential.digest, negotiated, budget,
-                                                                opening_slot, expiries=time.monotonic() + _HANDSHAKE_IDLE)
+                                capabilities = (body.params or {}).get("capabilities")
+                                self.sessions[sdk_id] = Session(
+                                    sdk_id, credential.digest, negotiated, budget, opening_slot,
+                                    confirmation_mode=mode_for(negotiated, capabilities),
+                                    expiries=time.monotonic() + _HANDSHAKE_IDLE,
+                                )
                                 handshake_accepted = True
                     elif frame.get("method") == "elicitation/create" and exchange.elicitation_slot is not None:
                         if type(frame.get("id")) is int:
@@ -408,6 +415,8 @@ class ForkApp:
                     # session rather than re-admitting the same key against that work.
                     await self._close(session)
                 if exchange is not None:
+                    if exchange.start_gate is not None:
+                        exchange.start_gate.cancel()
                     exchange.http_open = False
                     if not exchange.running or exchange.worker_finished:
                         session.release_exchange(exchange)

@@ -84,6 +84,7 @@ class Session:
     version: str
     budget: Budget
     initialized_slot: object
+    confirmation_mode: str = "deny"
     initialized: bool = False
     get_open: bool = False
     exchanges: dict[str, Exchange] = field(default_factory=dict)
@@ -99,6 +100,8 @@ class Session:
     def release(self):
         self.budget.release(self.initialized_slot)
         for exchange in tuple(self.exchanges.values()):
+            if exchange.start_gate is not None:
+                exchange.start_gate.cancel()
             self.release_exchange(exchange)
             if exchange.cancel is not None:
                 exchange.cancel.cancel()

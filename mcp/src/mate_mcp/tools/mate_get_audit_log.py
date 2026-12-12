@@ -151,3 +151,7 @@ def read(app, scope, arguments):
             _cursors[handle] = _Cursor(binding, high, (last['at'], last['id']), monotonic() + 300)
         payload['next_cursor'] = handle
     return payload
+
+
+def invoke(app, scope, principal, arguments):
+    return read(app, scope, arguments), None

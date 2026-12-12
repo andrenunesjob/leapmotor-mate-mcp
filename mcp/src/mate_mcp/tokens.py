@@ -1,4 +1,5 @@
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import re
@@ -35,9 +36,9 @@ def authenticate(store: Store, secret: str, *, now: float | None = None) -> Prin
     return authenticate_digest(store, token_digest(secret), now=now)
 
 
-def authenticate_digest(store: Store, digest: bytes, *, now: float | None = None) -> Principal | None:
+def authenticate_digest(store: Store, digest: bytes, *, db=None, now: float | None = None) -> Principal | None:
     now = time.time() if now is None else now
-    with store.connect() as db:
+    with (store.connect() if db is None else nullcontext(db)) as db:
         row = db.execute("""
             SELECT id, agent, scopes, elicitation_only FROM tokens
             WHERE digest = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)

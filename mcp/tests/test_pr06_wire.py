@@ -1,6 +1,7 @@
-"""Exercise SDK request serialization, correlation and reservation with test-only ports."""
+"""Exercise SDK request serialization, correlation and reservation through production admission."""
 
 import json
+from itertools import count
 from threading import Event
 
 import pytest
@@ -8,7 +9,7 @@ from mcp import types
 
 from mate_mcp import confirm
 from mate_mcp.fingerprint import fingerprint
-from mate_mcp.server import MateServer
+from test_c1_dispatch import install
 from mate_mcp.tokens import create_token
 from test_pr01_socket import _elicitation_answer, _next_event, loopback
 from test_pr01_transport import _post, _result
@@ -17,54 +18,28 @@ from test_pr06_confirmation import OP, TARGET, fx
 
 @pytest.fixture
 def adapter(fx, monkeypatch):
-    original = MateServer._call
-    declarations = {}
     finished = Event()
 
-    async def call(server, request):
-        if request.params.name != 'test_only':
-            return await original(server, request)
-        context = server.request_context
-        scope = context.request.scope
-        session, exchange = scope['mate_mcp.session'], scope['mate_mcp.exchange']
-        # Only the test adapter supplies the raw declaration and the cancellation port
-        # until the shared admission changes are available.
-        session.confirmation_mode = confirm.mode_for(session.version, declarations[session.id])
-        exchange.start_gate = confirm.StartGate()
-        exchange.start_gate.bind(exchange_responder[exchange])
-        fx.reserve_elicitation = server.app.reserve_elicitation
-        fx.elicitation_metadata = server.app.elicitation_metadata
-        fx.release_elicitation = server.app.release_elicitation
-
+    async def invoke_async(app, context, principal, arguments):
         def resolve(principal):
             return confirm.Preview('Change one synthetic record', (confirm.Value('version', fx.version, 'public'),),
                                    TARGET, fingerprint(fx.version))
 
         try:
-            result = await confirm.run(fx, context, OP, TARGET, {}, resolve, fx.enter, **(request.params.arguments or {}))
-            return types.ServerResult(result)
+            options = {k: v for k, v in arguments.items() if k != 'action'}
+            return await confirm.run(app, context, OP, TARGET, {}, resolve, fx.enter, **options)
         finally:
             finished.set()
 
-    exchange_responder = {}
-    handle = MateServer._handle_message
-
-    async def bind(server, message, *args, **kwargs):
-        context = getattr(getattr(message, 'message_metadata', None), 'request_context', None)
-        exchange = context.scope.get('mate_mcp.exchange') if context is not None else None
-        if exchange is not None:
-            exchange_responder[exchange] = message
-        return await handle(server, message, *args, **kwargs)
-
-    monkeypatch.setattr(MateServer, '_call', call)
-    monkeypatch.setattr(MateServer, '_handle_message', bind)
-    return declarations, finished
+    module = install(monkeypatch, 'mate_update_trips', invoke_async=invoke_async)
+    module.DEFINITION.outputSchema = {'type': 'object', 'required': ['outcome']}
+    return finished
 
 
 @pytest.fixture
 def wire(adapter, loopback, fx):
     client = loopback[0]
-    declarations, finished = adapter
+    finished = adapter
 
     def initialize(version, capabilities, key=None):
         headers = {'Authorization': f'Bearer {key or fx.secret}', 'Accept': 'application/json, text/event-stream'}
@@ -73,7 +48,6 @@ def wire(adapter, loopback, fx):
         negotiated = _result(response)['protocolVersion']
         assert negotiated == version
         sid = response.headers['mcp-session-id']
-        declarations[sid] = capabilities
         headers.update({'MCP-Protocol-Version': negotiated, 'MCP-Session-Id': sid})
         assert _post(client, headers, 'notifications/initialized', id=None).status_code == 202
         return headers
@@ -81,11 +55,12 @@ def wire(adapter, loopback, fx):
     return client, initialize, finished
 
 
-_CALL = {'jsonrpc': '2.0', 'id': 42, 'method': 'tools/call', 'params': {'name': 'test_only'}}
+_ids = count(100)
+_CALL = {'jsonrpc': '2.0', 'id': 42, 'method': 'tools/call', 'params': {'name': 'mate_update_trips', 'arguments': {'action': 'delete'}}}
 
 
 def _call(client, headers, **options):
-    result = _result(_post(client, headers, 'tools/call', id=41, params={'name': 'test_only', 'arguments': options}))
+    result = _result(_post(client, headers, 'tools/call', id=next(_ids), params={'name': 'mate_update_trips', 'arguments': {'action': 'delete', **options}}))
     data = result['structuredContent']
     if 'confirmation_token' in data:
         assert data['confirmation_token'] not in json.dumps(result['content'])
@@ -96,7 +71,7 @@ def _call(client, headers, **options):
 def test_omission_and_ineligible_continuations(wire, fx, version):
     client, initialize, _ = wire
     headers = initialize(version, {})
-    assert 'test_only' not in json.dumps(_result(_post(client, headers, 'tools/list')))
+    assert 'mate_update_trips' in json.dumps(_result(_post(client, headers, 'tools/list')))
     response = _call(client, headers)
     assert response['outcome'] == 'confirmation_required'
     token = response['confirmation_token']
@@ -183,7 +158,7 @@ def test_connected_sdk_responder_cancel_before_or_after_start(wire, fx, monkeypa
             return ready
 
         monkeypatch.setattr(confirm._Call, 'prepare', pause)
-    call = {**_CALL, 'params': {'name': 'test_only', 'arguments': args}}
+    call = {**_CALL, 'params': {'name': 'mate_update_trips', 'arguments': {'action': 'delete', **args}}}
     with client.stream('POST', '/mcp', headers=headers, json=call) as stream:
         lines = stream.iter_lines()
         try:
@@ -199,3 +174,34 @@ def test_connected_sdk_responder_cancel_before_or_after_start(wire, fx, monkeypa
         assert finished.wait(4)
     assert len(fx.writes) == int(started)
     assert fx.events()[-1] == (('operation', 'done') if started else ('no_start', 'cancelled'))
+
+
+def test_rule_changed_and_restored_invalidates_pending_approval(wire, loopback, fx):
+    client, initialize, _ = wire
+    headers = initialize('2025-11-25', {})
+    token = _call(client, headers)['confirmation_token']
+    config = loopback[1]
+    original = config.read_text()
+    config.write_text(original + '[confirm]\n"update_trips.delete"=false\n')
+    _result(_post(client, headers, 'tools/list'))
+    config.write_text(original)
+    assert _call(client, headers, confirmation_token=token) == {'code': 'conflict'}
+    assert not fx.writes
+
+
+def test_audit_through_normal_server(loopback):
+    from test_pr01_transport import _handshake
+
+    client, config, store, _, secret, *_ = loopback
+    config.write_text('enabled=true\ncontrol_enabled=true\nallowed_hosts=["127.0.0.1"]\n')
+    _, key = create_token(store, 'auditor', {'admin'})
+    params = {'name': 'mate_get_audit_log', 'arguments': {'limit': 1}}
+    for bearer in (secret, key):
+        headers = _handshake(client, bearer)
+        tools = _result(_post(client, headers, 'tools/list'))['tools']
+        assert any(t['name'] == params['name'] for t in tools) == (bearer == key)
+        data = _result(_post(client, headers, 'tools/call', params=params))['structuredContent']
+        if bearer == key:
+            assert data['outcome'] == 'done' and isinstance(data['items'], list)
+        else:
+            assert data == {'code': 'forbidden'}

@@ -15,7 +15,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from time import monotonic, time
-from types import MappingProxyType
 from typing import Literal
 
 import anyio
@@ -78,24 +77,6 @@ class Preview:
 
 Resolver = Callable[[Principal], Preview]
 Executor = Callable[[Preview], Callable[[], Outcome]]
-
-
-class RuleGenerations:
-    """Owned by ConfigLoader. Observe under its publication lock; None means invalid/unavailable."""
-
-    def __init__(self):
-        self._rules = {}
-        self._versions = {name: 0 for name in OPERATIONS}
-
-    def observe(self, config):
-        rules = {} if config is None else {
-            name: config.confirm.get(name, op.confirmation) for name, op in OPERATIONS.items()
-        }
-        for name in self._versions:
-            if rules.get(name) != self._rules.get(name):
-                self._versions[name] += 1
-        self._rules = rules
-        return MappingProxyType(self._versions.copy())
 
 
 def mode_for(version, capabilities):

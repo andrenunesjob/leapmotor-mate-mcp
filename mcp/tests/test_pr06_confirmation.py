@@ -2,15 +2,16 @@ import asyncio
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from mcp import types
 
-from mate_mcp import audit, confirm
+from mate_mcp import confirm
 from mate_mcp.auth import Credential
-from mate_mcp.config import Config
+from mate_mcp.config import Config, RuleGenerations
 from mate_mcp.fingerprint import fingerprint
 from mate_mcp.results import Error, Outcome, ToolError
 from mate_mcp.store import Store
@@ -52,11 +53,10 @@ class Fixture:
         self.after_prompt = lambda: None
 
     def authorize_context(self, scope, *, db=None):
-        source = self.store if db is None else SimpleNamespace(connect=lambda: nullcontext(db))
-        principal = authenticate_digest(source, scope['mate_mcp.credential'].digest)
+        principal = authenticate_digest(self.store, scope['mate_mcp.credential'].digest, db=db)
         if not principal or not self.policy.enabled:
             raise ToolError(Error.FORBIDDEN)
-        return SimpleNamespace(**vars(self.policy), rule_generation=self.generations.copy()), principal
+        return replace(self.policy, rule_generation=self.generations.copy()), principal
 
     @contextmanager
     def guard(self, config, operation):
@@ -116,13 +116,6 @@ class Fixture:
 @pytest.fixture
 def fx(tmp_path, monkeypatch):
     fixture = Fixture(tmp_path)
-    original = audit.audit_operation
-
-    def transaction_writer(store, principal, operation, outcome, *, db, event, **kwargs):
-        original(SimpleNamespace(connect=lambda: nullcontext(db)), principal, operation, outcome, **kwargs)
-        db.execute('UPDATE audit SET event = ? WHERE id = last_insert_rowid()', (event,))
-
-    monkeypatch.setattr(audit, 'audit_operation', transaction_writer)
     monkeypatch.setattr(confirm, 'monotonic', lambda: fixture.clock)
     return fixture
 
@@ -226,7 +219,7 @@ def test_rule_relaxation_never_turns_continuation_into_ordinary_call(fx):
 
 
 def test_generations_follow_effective_rules_not_file_edits():
-    rules = confirm.RuleGenerations()
+    rules = RuleGenerations()
     first = rules.observe(Config(enabled=True))
     unrelated = rules.observe(Config(enabled=True, confirm={OP: True, 'list_vehicles': True}))
     assert unrelated[OP] == first[OP] and unrelated['list_vehicles'] != first['list_vehicles']
@@ -380,7 +373,7 @@ def test_after_commit_before_entry(fx, mode, which, monkeypatch):
 def test_before_start_audit_failure_rolls_back(fx, mode):
     args = {'confirmation_token': fx.call()['confirmation_token']} if mode == 'token' else {}
     with fx.store.connect() as db:
-        db.execute("CREATE TRIGGER reject_event BEFORE UPDATE OF event ON audit WHEN new.event IN ('accept','token_use') "
+        db.execute("CREATE TRIGGER reject_event BEFORE INSERT ON audit WHEN new.event IN ('accept','token_use') "
                    "BEGIN SELECT RAISE(ABORT, 'no audit'); END")
     assert fx.call(mode, **args) == {'code': 'integration_unavailable'}
     assert not fx.writes and [k for k, _ in fx.events()] == ['request']

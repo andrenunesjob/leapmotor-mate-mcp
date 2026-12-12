@@ -47,7 +47,7 @@ _TOOLS = (
     _tool("get_navigation", "05", "read", "geocode reverse_geocode current_address nearby_chargers", open_world=True),
     _tool("get_wallbox", "05", "read", "status live sessions compare profiles entities", open_world=True),
     _tool("get_settings", "05", "read", "all integrations"),
-    _tool("get_audit_log", "06", "admin"),
+    _tool("get_audit_log", "06", "admin", implemented=True),
     _tool("update_trips", "07", "edit", "metadata merge_preview merge unmerge use_official_energy revert_official_energy calc_elevation lookup_places delete", destructive=True, open_world=True),
     _tool("update_charges", "07", "edit", "metadata add_manual edit_manual fix_times set_type set_cost set_free set_gross_kwh set_solar_kwh set_place relocate relocate_confirm relocate_cancel set_station_name lookup_address merge_preview merge unmerge delete import_csv", destructive=True, open_world=True),
     _tool("update_fuel", "07", "edit", "add edit delete confirm_detected dismiss_detected auto_note", destructive=True),

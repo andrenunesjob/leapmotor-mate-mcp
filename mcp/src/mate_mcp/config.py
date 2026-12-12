@@ -4,7 +4,8 @@ import os
 import re
 import threading
 import tomllib
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
@@ -47,6 +48,7 @@ class Config:
     requests_per_minute: int = 60
     team_domain: str = ""
     audience: str = ""
+    rule_generation: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
     confirm: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
 
 
@@ -112,10 +114,29 @@ def _parse(data) -> Config:
                   confirm=MappingProxyType(confirm))
 
 
+class RuleGenerations:
+    """Owned by ConfigLoader. Observe under its publication lock; None means invalid/unavailable."""
+
+    def __init__(self):
+        self._rules = {}
+        self._versions = {name: 0 for name in OPERATIONS}
+
+    def observe(self, config):
+        rules = {} if config is None else {
+            name: config.confirm.get(name, op.confirmation) for name, op in OPERATIONS.items()
+        }
+        for name in self._versions:
+            if rules.get(name) != self._rules.get(name):
+                self._versions[name] += 1
+        self._rules = rules
+        return MappingProxyType(self._versions.copy())
+
+
 class ConfigLoader:
     def __init__(self, directory: Path):
         self.path = directory / "config.toml"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._rules = RuleGenerations()
         self._stamp = None
         self._config = Config()
 
@@ -136,7 +157,23 @@ class ConfigLoader:
             except ValueError as exc:
                 log.warning("Invalid MCP config: %s", exc)
                 self._stamp, self._config = stamp, Config()
+            if not self._config.rule_generation:
+                active = self._config.enabled and not self._config.probe
+                versions = self._rules.observe(self._config if active else None)
+                self._config = replace(self._config, rule_generation=versions)
             return self._config
+
+    @contextmanager
+    def guard(self, config, operation):
+        """Hold publication only until the executor takes ownership of the effect."""
+        with self._lock:
+            current = self.read()
+            if (not current.enabled or current.probe or current.route != config.route
+                    or current.allowed_hosts != config.allowed_hosts
+                    or current.control_enabled != config.control_enabled
+                    or current.rule_generation[operation] != config.rule_generation[operation]):
+                raise ToolError(Error.CONFLICT)
+            yield
 
 
 def require_scope(config: Config, scopes: frozenset[str], scope: str) -> None:
