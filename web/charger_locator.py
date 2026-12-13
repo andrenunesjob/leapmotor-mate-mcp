@@ -252,7 +252,8 @@ def find_station_candidates(lat: float, lon: float):
     return options, ok
 
 
-def find_nearby(lat: float, lon: float, radius_m: int, limit: int = 25, name_filter: str = ""):
+def find_nearby(lat: float, lon: float, radius_m: int, limit: int = 25, name_filter: str = "",
+                *, coverage: "dict | None" = None):
     """Stations around a point for the Navigation page, nearest first, or None on
     a transient error. Unnamed stations are kept (a real charger you can drive to —
     the UI shows a generic label). Overpass cannot sort by distance and `out N` caps
@@ -274,6 +275,8 @@ def find_nearby(lat: float, lon: float, radius_m: int, limit: int = 25, name_fil
     # count as failures — an empty result from an applicable source is a real "none nearby".
     attempted = ([els] + ([ocm] if _ocm_key() else []) + ([tom] if _tomtom_key() else [])
                  + ([pun] if _in_italy(lat, lon) else []))
+    if coverage is not None:
+        coverage.update(attempted=len(attempted), answered=sum(r is not None for r in attempted))
     if all(r is None for r in attempted):
         return None
     out = []

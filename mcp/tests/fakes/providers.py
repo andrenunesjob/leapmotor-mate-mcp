@@ -62,7 +62,9 @@ class Geography:
         self.lookups.append(("reverse_place", lat, lon))
         return deepcopy(self.places.get((lat, lon)))
 
-    def find_nearby(self, lat, lon, radius_m, limit=25, name_filter=""):
+    def find_nearby(self, lat, lon, radius_m, limit=25, name_filter="", *, coverage=None):
+        if coverage is not None:
+            coverage.update(attempted=1, answered=1)
         self.lookups.append(("find_nearby", lat, lon, radius_m, limit, name_filter))
         return deepcopy(self.stations[:limit])
 
