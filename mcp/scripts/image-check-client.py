@@ -71,12 +71,12 @@ def provider_policy(headers, data):
     assert memberships() == []
     with rpc(headers, "tools/call", call, id=2) as reply:
         answer = rpc_result(reply, "tools/call", id=2)
-        assert not answer.get("isError", False), "tools/call: expected successful provider read"
+        assert not answer.get("isError", False), "tools/call: expected successful local read"
         value = answer.get("structuredContent")
-        assert (isinstance(value, dict) and value.get("source") == "cloud" and value.get("demo") is False
+        assert (isinstance(value, dict) and value.get("source") == "cache" and value.get("demo") is False
                 and isinstance(value.get("vehicles"), list) and len(value["vehicles"]) == 2), (
-            "tools/call: expected two vehicles from the scripted provider")
-    assert memberships() == ["membership"]
+            "tools/call: expected two vehicles from stored membership")
+    assert memberships() == []
 
     no_auth = {k: v for k, v in headers.items() if k != "Authorization"}
     cases = [({**headers, "Authorization": f"Bearer {token_urlsafe(32)}"}, 401),
@@ -86,8 +86,8 @@ def provider_policy(headers, data):
     for request_id, (denied_headers, status) in enumerate(cases, start=3):
         with rpc(denied_headers, "tools/call", call, id=request_id) as reply:
             expect_status(reply, "denied tools/call", status)
-        assert memberships() == ["membership"]
-    print("offline MCP provider policy: one allowed membership read, zero additional denied calls")
+        assert memberships() == []
+    print("offline MCP provider policy: zero cloud requests on allowed and denied calls")
 
 
 def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
