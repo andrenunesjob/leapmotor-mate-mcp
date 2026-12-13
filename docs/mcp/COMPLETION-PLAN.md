@@ -4,7 +4,7 @@ This plan takes the fork from vehicle discovery to the first Grok Bot release on
 
 ## Implementation update
 
-As of 12 December 2026 the local integration branch has 15 registered tools. The owner still needs to merge the reviewed branches into `mcp`. The table below separates implementation from release readiness.
+As of 13 December 2026 the local integration branch has 17 registered tools. The owner still needs to merge the reviewed branches into `mcp`. The table below separates implementation from release readiness.
 
 | Work item | Review | What remains |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ As of 12 December 2026 the local integration branch has 15 registered tools. The
 | 02 | [Overview #15](https://github.com/andrenunesjob/leapmotor-mate-mcp/pull/15) | Verify display parity. Pictures are unavailable without an attributable local image. |
 | 03 | [History #12](https://github.com/andrenunesjob/leapmotor-mate-mcp/pull/12) | Review history and pricing parity on the passive foundation. |
 | 04 | [Statistics #16](https://github.com/andrenunesjob/leapmotor-mate-mcp/pull/16) | Expand chart parameters and event search parity. Compare incomplete periods. Keep unsupported comparisons unavailable. |
-| 05 | [Integrations #17](https://github.com/andrenunesjob/leapmotor-mate-mcp/pull/17) | Review stored schedules and masked settings. Complete navigation and wallbox adapters after reviewing attribution, provider payloads and failure handling. |
+| 05 | [Integrations #17](https://github.com/andrenunesjob/leapmotor-mate-mcp/pull/17) | Review the four implemented tools and their provider boundaries. The meter is shared. Vehicle comparisons require a verified ID. Climate and Prepare car lists remain unavailable without complete local evidence. |
 | 06 | [Confirmation #13](https://github.com/andrenunesjob/leapmotor-mate-mcp/pull/13) | Review elicitation, token races and admin audit paging. Real write handlers belong to later phases. |
 
 All Leapmotor reads use existing Mate data. The owner approved retaining complete native membership evidence in MCP storage. The fork makes no additional request to populate it. The catalog reserves refresh and boost outside dispatch, leaving 34 possible tools and 208 eligible operation IDs. Client probe 01b remains a merge prerequisite for 02–05. The owner runs it on an isolated demo installation.
@@ -79,7 +79,7 @@ Each row gives the acceptance scenario for that PR. Run it through the real entr
 - [ ] **02 · 3 tools, 16 operations.** Implement overview, vehicle and battery. Compare BEV and REEV pages while switching the browser picker. A repeated frame stays old, signals use the stored frame for the requested VIN and unverified images remain unavailable.
 - [ ] **03 · 3 tools, 16 operations.** Verify production dispatch on the history branch. Compare trips, charges, maps and tariff coverage with native pages. Check tied timestamps, foreign merged records, hidden text and location in filters, totals and cursors. Run native energy and billing regressions with default arguments.
 - [ ] **04 · 5 tools, 20 operations.** Implement statistics, reports, events, fuel and maintenance. Compare grouped observations and totals across DST and incomplete months. Reject refresh inputs and preserve sample windows and source labels.
-- [ ] **05 · 4 tools, 17 operations.** Implement schedules, navigation, wallbox and settings. Verify snapshots, masked credentials, provider payloads, location denial and partial outages. Confirm cached requests avoid unnecessary external calls.
+- [x] **05 · 4 tools, 17 operations.** PR #17 implements schedule, navigation, wallbox and settings reads. The Phase 05 tests cover passive snapshots, masked credentials, provider inputs, location denial, partial outages and local history. Independent review and the 01b client probe remain merge requirements.
 
 ### [Phase 2. Confirmation and edits](phases/02-application-writes.md)
 
