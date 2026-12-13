@@ -428,7 +428,7 @@ def convert_tyre_days(vehicle_id: int, today: date) -> None:
     db_reader.set_setting(key, "0")
 
 
-def tyre_seasons(vehicle_id: Optional[int], today: date) -> Optional[dict]:
+def tyre_seasons(vehicle_id: Optional[int], today: date, *, preview_legacy: bool = False) -> Optional[dict]:
     """The tyre card of the Maintenance page, or None when the log book has no tyre entry.
 
     The set on the car on a day is the one of the latest tyre entry not after it; before the first
@@ -440,10 +440,25 @@ def tyre_seasons(vehicle_id: Optional[int], today: date) -> Optional[dict]:
         return None
     changes = sorted(((date.fromisoformat(e["date"]), e["id"], _TYRES[e["kind"]])
                       for e in events(vehicle_id) if e["kind"] in _TYRES))
+    # The browser converts fixed days into entries before rendering. Read-only
+    # callers can calculate the same seasons without writing that conversion.
+    legacy = None
+    if not changes and preview_legacy:
+        row = db_reader._get().execute("SELECT vin FROM vehicles WHERE id=?", (vehicle_id,)).fetchone()
+        vin = ((row and row["vin"]) or "").strip().lower()
+        if vin and db_reader.get_setting(f"tyre_seasons_enabled_{vin}") == "1":
+            winter = _month_day(db_reader.get_setting(f"tyre_winter_on_{vin}"))
+            summer = _month_day(db_reader.get_setting(f"tyre_summer_on_{vin}"))
+            if winter and summer and winter != summer:
+                legacy = winter, summer
+                kind, since = _season_on(today, *legacy)
+                changes.append((since, 0, kind))
     if not changes:
         return None
 
     def set_on(d):
+        if legacy:
+            return _season_on(min(d, today), *legacy)[0]
         on = [c for c in changes if c[0] <= d]
         return on[-1][2] if on else None
 

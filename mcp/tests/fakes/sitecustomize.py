@@ -46,7 +46,8 @@ if root:
             print(f"fixture-providers role={role} pid={os.getpid()}", file=sys.stderr, flush=True)
     sys.path.remove(root)
 
-    if controls and script.name == "main.py" and script.parent.name == "poller":
+    native_poller = script.name == "main.py" and script.parent.name == "poller"
+    if controls and (native_poller or sys.orig_argv[-2:] == ["-m", "mate_mcp.poller"]):
         def stop_poller():
             path = Path(controls) / "poller-exit"
             while True:

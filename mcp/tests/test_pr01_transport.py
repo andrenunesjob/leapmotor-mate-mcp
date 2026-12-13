@@ -106,7 +106,7 @@ def test_exact_route_and_policy_reload(transport):
 
     assert [t["name"] for t in tools] == [t.name for t in CATALOG.values() if t.implemented and t.scope == "read"]
     tool = next(t for t in tools if t["name"] == "mate_list_vehicles")
-    assert tool["annotations"] == {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
+    assert tool["annotations"] == {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
     assert tool["inputSchema"] == {"type": "object", "properties": {}, "additionalProperties": False}
     Draft202012Validator.check_schema(tool["outputSchema"])
     reply = _result(_post(client, headers, "tools/call", params={"name": "mate_list_vehicles", "arguments": {}}))

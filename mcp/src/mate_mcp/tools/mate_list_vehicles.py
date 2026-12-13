@@ -7,14 +7,14 @@ from ..catalog import CATALOG
 
 DEFINITION = types.Tool(
     name="mate_list_vehicles",
-    description="List vehicles verified for this Mate account, using opaque vehicle IDs.",
+    description="List previously verified vehicles from local storage. Membership may have changed since verification.",
     inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
     outputSchema={
         "type": "object",
         "properties": {
             "outcome": {"const": "done"},
             "as_of": {"type": "string", "format": "date-time"},
-            "source": {"enum": ["cloud", "cache", "demo"]},
+            "source": {"enum": ["cache", "demo"]},
             "demo": {"type": "boolean"},
             "vehicles": {
                 "type": "array",

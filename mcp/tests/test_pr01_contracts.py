@@ -47,9 +47,9 @@ def test_catalog_matches_the_spec_in_both_directions():
         "update_wallbox", "update_settings", "update_schedules", "admin",
     }
     calls_provider = {
-        "list_vehicles", "get_vehicle", "get_statistics", "get_report", "get_schedules", "get_navigation",
+        "get_navigation",
         "get_wallbox", "update_trips", "update_charges", "update_prices", "update_wallbox", "update_settings",
-        "refresh_vehicle", "send_command", "set_climate", "set_comfort", "update_schedules", "prepare_car",
+        "send_command", "set_climate", "set_comfort", "update_schedules", "prepare_car",
         "send_destination", "set_wallbox_current", "admin",
     }
     for name in expected:
