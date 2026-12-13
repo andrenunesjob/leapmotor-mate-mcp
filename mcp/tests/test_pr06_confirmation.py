@@ -451,3 +451,25 @@ def test_after_start_finishes_once_outside_writer(fx, mode, uncertain):
     if mode == 'token':
         assert fx.call(**args) == {'code': 'invalid_argument'}
     assert len(fx.writes) == 1
+
+
+@pytest.mark.parametrize('mode', ['token', 'form'])
+@pytest.mark.parametrize('no_write', [True, False])
+def test_final_guard_requires_proof_of_no_write(fx, mode, no_write):
+    args = {'confirmation_token': fx.call()['confirmation_token']} if mode == 'token' else {}
+
+    def enter(effect):
+        def finish():
+            if no_write:
+                raise confirm.NoWrite(Error.CONFLICT)
+            fx.writes.append(effect)
+            raise ToolError(Error.CONFLICT)
+        return finish
+
+    fx.enter = enter
+    expected = {'code': 'conflict'} if no_write else {'outcome': 'unknown'}
+    assert fx.call(mode, **args) == expected
+    assert fx.events()[-1] == (('no_start', 'conflict') if no_write else ('operation', 'unknown'))
+    if mode == 'token':
+        assert fx.call(**args) == {'code': 'invalid_argument'}
+    assert len(fx.writes) == int(not no_write)

@@ -121,6 +121,10 @@ class _LegacyForm(types.ServerRequest):
         return data
 
 
+class NoWrite(ToolError):
+    """Raise only when the executor can prove it made no change or external request."""
+
+
 class _Cancelled(Exception):
     pass
 
@@ -372,7 +376,11 @@ class _Call:
                     with self.app.loader.guard(config, self.operation):
                         work = self.gate.enter(approval.deadline, expires, self.executor, preview,
                                                fallback=self.token is not None)
-                outcome = work()
+                try:
+                    outcome = work()
+                except NoWrite as error:
+                    self.record('no_start', Error(error.details['code']))
+                    return error.details
                 if not isinstance(outcome, Outcome):
                     outcome = Outcome.UNKNOWN
             except Exception as exc:
