@@ -35,13 +35,27 @@ def test_stored_schedules(native, tmp_path):
         for key in ("mqtt_broker", "mqtt_pass", "ntfy_topic", "ha_token", "abrp_token_synthetic_b", "abrp_token"):
             native.setting(key, "private-value")
 
-        def settings(target, **extra):
+        def settings(target, view="all", **extra):
             result = _result(_post(client, session, "tools/call", params={
-                "name": "mate_get_settings", "arguments": {"target": target, "view": "all", **extra}}))
+                "name": "mate_get_settings", "arguments": {"target": target, "view": view, **extra}}))
             assert "private-value" not in json.dumps(result)
             return result["structuredContent"]
 
-        assert settings("instance")["data"]["mqtt"]["settings_present"]
+        for key in ("geocoder_provider", "geocoder_key", "tomtom_key", "ocm_key", "ntfy_token", "default_drive_mode"):
+            native.setting(key, "private-value")
+        native.setting("default_one_pedal", "0")
+        native.setting("charge_detect_min_a", "3.5")
+        native.setting("vampire_min_hours", "NaN")
+        full = settings("instance")["data"]
+        assert full["mqtt"]["settings_present"] and full["mqtt"]["password_stored"]
+        assert full["trip_defaults"] == {"drive_mode": None, "one_pedal": False}
+        assert full["advanced"]["charge_detect_min_a"] == 3.5
+        assert full["advanced"]["vampire_min_hours"] is None
+        assert full["map"]["station_min_sessions"] == 1 and full["elevation_enabled"]
+        integrations = settings("instance", "integrations")["data"]
+        assert "map" not in integrations and integrations["ntfy"]["token_stored"]
+        assert integrations["geocoder"] == {"provider": None, "key_stored": True}
+        assert integrations["charger_locator"]["tomtom_key_stored"]
         assert settings("instance", vehicle_id=ids["T03"])["code"] == "invalid_argument"
         assert settings("vehicle")["code"] == "invalid_argument"
         for model in ids:

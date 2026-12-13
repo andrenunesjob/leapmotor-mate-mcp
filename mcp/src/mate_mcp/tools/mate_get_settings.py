@@ -49,6 +49,29 @@ def _number(key, default):
     return int(value) if re.fullmatch("[0-9]{1,9}", value or "") else None
 
 
+def _preferences():
+    from main import _ADVANCED_DEFAULTS
+
+    advanced = {}
+    for key, (default, low, high) in {**_ADVANCED_DEFAULTS, "charge_detect_min_a": (2.0, 0.5, 16)}.items():
+        try:
+            value = float(mate.get_setting(key, str(default)))
+        except (ValueError, TypeError):
+            value = None
+        advanced[key] = value if value is not None and low <= value <= high else None
+    mode = mate.get_setting("default_drive_mode")
+    return {
+        "advanced": advanced,
+        "trip_defaults": {"drive_mode": mode if mode in mate.DRIVE_MODES else None,
+                          "one_pedal": {"1": True, "0": False}.get(mate.get_setting("default_one_pedal"))},
+        "map": {"station_min_sessions": _number("map_station_min_sessions", 1),
+                "station_top_n": _number("map_station_top_n", 15),
+                "trips_shown": _number("map_trips_shown", 0)},
+        "elevation_enabled": mate.get_setting("elevation_enabled", "1") == "1",
+        "outside_temp_enabled": mate.get_setting("outside_temp_enabled") == "1",
+    }
+
+
 def _instance(all_settings):
     from cloud_import_policy import import_from, trips_enabled
 
@@ -60,7 +83,19 @@ def _instance(all_settings):
                          "settings_present": all(bool(mate.get_setting(k)) for k in keys)}
     if supervisor_configured():
         data["wallbox"]["settings_present"] = True
+    provider = mate.get_setting("geocoder_provider")
+    data["geocoder"] = {"provider": provider if provider in ("geoapify", "tomtom", "locationiq") else None,
+                        "key_stored": bool(mate.get_setting("geocoder_key"))}
+    data["charger_locator"] = {"automatic_lookup": mate.get_setting("charger_locator") == "1",
+                               "ocm_key_stored": bool(mate.get_setting("ocm_key")),
+                               "tomtom_key_stored": bool(mate.get_setting("tomtom_key"))}
+    data["mqtt"].update(tls=mate.get_setting("mqtt_tls") == "1",
+                        discovery=mate.get_setting("mqtt_discovery", "1") == "1",
+                        password_stored=bool(mate.get_setting("mqtt_pass")))
+    data["ntfy"]["token_stored"] = bool(mate.get_setting("ntfy_token"))
+    data["wallbox"]["auto_home"] = mate.get_setting("wallbox_auto_home") == "1"
     if all_settings:
+        data.update(_preferences())
         language = mate.get_language()
         data.update(language=language if re.fullmatch("[a-z]{2}(?:[-_][a-zA-Z]{2})?", language) else None,
                     timezone=mate.display_tz_name(), currency=mate.get_currency_code(), units=units.get_unit_system(),

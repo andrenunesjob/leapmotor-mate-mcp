@@ -94,6 +94,7 @@ def test_navigation_scope_position_and_picker(wire, monkeypatch):
     assert call("reverse_geocode", "T03", location=True)["data"]["display_name"] == "Second"
     assert call("current_address", "T03", location=True)["data"]["display_name"] == "Second"
     assert geo.lookups[-1] == ("reverse_place", 37, -9)
+    assert call("geocode", address="unknown", location=True)["code"] == "not_found"
     assert list(wire.conn.iterdump()) == before
     with TestClient(main.app, base_url="http://localhost") as browser:
         assert browser.get("/api/nav/current-address").text == "First"
@@ -124,7 +125,7 @@ def test_charger_coverage_and_bounds(wire, monkeypatch):
     assert not geo.lookups
     empty = call("nearby_chargers", "T03", location=True)["data"]
     assert empty["stations"] == [] and empty["widened"]
-    assert [row[3] for row in geo.lookups] == [2000, 2500, 5000, 10000]
+    assert geo.lookups == [("find_nearby", 37, -9, radius, 1000, "") for radius in (2000, 2500, 5000, 10000)]
     assert empty["attempts"][0] == {"radius_m": 2000, "answered": 1, "attempted": 2}
     assert call("nearby_chargers", "T03", location=True, operator="none")["data"]["widened"] is False
     geo.stations = [{"lat": 37.0001, "lon": -9, "tags": {"name": "Near", "key": "private-value"}}]
