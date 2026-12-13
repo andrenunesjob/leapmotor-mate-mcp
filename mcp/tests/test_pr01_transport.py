@@ -203,3 +203,23 @@ def test_hooks_run_in_order_use_the_direct_peer_policy_and_short_circuit(tmp_pat
         config.write_text(enabled + 'trusted_proxies=["127.0.0.1"]\n')
         assert _post(client, denial, "tools/call", params=request).status_code == 403
         assert calls == [("first", "tailscale", "192.0.2.7"), ("middle", "tailscale", "192.0.2.7")]
+
+
+def test_large_bodies_only_reach_charge_import_for_editors(transport):
+    from mate_mcp.tokens import create_token
+
+    client, config, _, reader, calls, store = transport
+    config.write_text('enabled=true\nallowed_hosts=["mate.test"]\n')
+    editor = _handshake(client, create_token(store, "importer", {"edit"})[1])
+    headers = _handshake(client, reader)
+    args = {"action": "import_csv", "dry_run": True, "csv": "a" * 1_000_000}
+    params = {"name": "mate_update_charges", "arguments": args}
+    assert _post(client, headers, "tools/call", params=params).status_code == 413
+    assert _post(client, editor, "tools/call", params={**params, "name": "mate_list_vehicles"}).status_code == 413
+    assert _post(client, editor, "tools/call", params={**params, "arguments": {**args, "action": "delete"}}).status_code == 413
+    assert _post(client, editor, "tools/call", params=params).status_code == 200
+    args["csv"] = "é" * 500_000
+    assert _post(client, editor, "tools/call", id=2, params=params).status_code == 200
+    args["csv"] += "a"
+    assert _post(client, editor, "tools/call", id=3, params=params).status_code == 413
+    assert calls == []
