@@ -32,12 +32,12 @@ def _tool(name, owner, scope, actions="", *, destructive=False, open_world=False
 
 _TOOLS = (
     _tool("list_vehicles", "01", "read", implemented=True),
-    _tool("get_overview", "02", "read", "status live_trip live_charge v2l tyres link polling"),
-    _tool("get_vehicle", "02", "read", "info pack capabilities tyre_history fresh_signals picture"),
-    _tool("get_battery", "02", "read", "health parked_drain full_charges"),
-    _tool("get_trips", "03", "read", "list calendar search detail route similar map"),
-    _tool("get_charges", "03", "read", "list calendar search detail curve places import_template"),
-    _tool("get_prices", "03", "read", "config coverage"),
+    _tool("get_overview", "02", "read", "status live_trip live_charge v2l tyres link polling", implemented=True),
+    _tool("get_vehicle", "02", "read", "info pack capabilities tyre_history fresh_signals picture", implemented=True),
+    _tool("get_battery", "02", "read", "health parked_drain full_charges", implemented=True),
+    _tool("get_trips", "03", "read", "list calendar search detail route similar map", implemented=True),
+    _tool("get_charges", "03", "read", "list calendar search detail curve places import_template", implemented=True),
+    _tool("get_prices", "03", "read", "config coverage", implemented=True),
     _tool("get_statistics", "04", "read", "summary consumption energy monthly chart since_charge period cumulative rank plugin_consumption", implemented=True),
     _tool("get_report", "04", "read", "month driving", implemented=True),
     _tool("get_events", "04", "read", "search", implemented=True),

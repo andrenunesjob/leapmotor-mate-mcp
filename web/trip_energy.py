@@ -60,7 +60,8 @@ class _TripIndex:
     carries a comment about two lists drifting, which is how that lesson was learnt.
     """
 
-    def __init__(self, raw, bounds, vehicles):
+    def __init__(self, raw, bounds, vehicles, budget=None):
+        self._budget = budget
         self._raw, self._bounds, self._vehicles = raw, bounds, vehicles
         self._ordered = sorted(
             ((bounds[trip_id][0], trip_id) for trip_id, trip in raw.items()
@@ -77,6 +78,8 @@ class _TripIndex:
         found = []
         upper = _first_at_or_after(self._starts, start + 90 + 1e-9)
         lower = _first_at_or_after(self._starts, start - self._longest - 90)
+        if self._budget:
+            self._budget.visit(upper - lower)
         for index in range(lower, upper):
             trip_id = self._ordered[index][1]
             a, b = self._bounds[trip_id]
@@ -144,7 +147,7 @@ def _segments_of(raw):
     return children
 
 
-def cloud_fuel_by_trip(db):
+def cloud_fuel_by_trip(db, *, history=None):
     """{trip_id: litres} — what the car's OWN cloud says each range-extender drive burned.
 
     Both figures come from the car. On the one drive a third party settles — @ebagnoli's 19/09/2026
@@ -171,10 +174,10 @@ def cloud_fuel_by_trip(db):
     Read-only: `trips.fuel_used_l` in the database is untouched. Matching uses the same safeguards
     and the same `_TripIndex` as `select_energy`.
     """
-    vehicles, reev_ids = _cars_of_kind(db, reev=True)
+    vehicles, reev_ids = _cars_of_kind(db, reev=True) if history is None else history.cars(True)
     if not reev_ids:
         return {}
-    raw = {
+    raw = history.raw if history is not None else {
         r["id"]: dict(r) for r in db.execute("SELECT * FROM trips WHERE ended_at IS NOT NULL")
         if r["vehicle_id"] in reev_ids
     }
@@ -185,8 +188,9 @@ def cloud_fuel_by_trip(db):
     if "api_lab_cloud_history_records" not in tables:
         return {}
     records, conflicts = {}, set()
-    for row in db.execute("SELECT payload_json FROM api_lab_cloud_history_records"
-                          " WHERE kind='mileage'"):
+    source = history.mileage() if history is not None else db.execute(
+        "SELECT payload_json FROM api_lab_cloud_history_records WHERE kind='mileage'")
+    for row in source:
         try:
             record = json.loads(row[0])
             vin = record["vin"]
@@ -221,7 +225,8 @@ def cloud_fuel_by_trip(db):
             records[key] = value
         except (TypeError, ValueError, KeyError):
             continue
-    kept = _assign_records(_TripIndex(raw, bounds, vehicles), records, conflicts, raw, bounds)
+    index = _TripIndex(raw, bounds, vehicles, history.budget if history else None)
+    kept = _assign_records(index, records, conflicts, raw, bounds)
     # A trip's litres are the sum of its matched pieces, and nothing as soon as one piece has no
     # figure: half a drive's petrol is not the drive's.
     per_trip = {}
@@ -283,7 +288,7 @@ def _span(rows):
     return min(starts) - 86400, max(ends) + 86400
 
 
-def select_energy(db, displayed):
+def select_energy(db, displayed, *, history=None):
     """Annotate EV rows only, with conservative full-trip cloud matching.
 
     Cloud records may be rounded. We allow 90 seconds at the boundaries,
@@ -299,7 +304,7 @@ def select_energy(db, displayed):
     # The per-car-then-account rule lives in one place now — `cloud_fuel_by_trip` asks the same
     # question of the other half of the fleet, and two copies of it would drift the day someone
     # changes how a car is recognised as a range-extender.
-    vehicles, ev_ids = _cars_of_kind(db, reev=False)
+    vehicles, ev_ids = _cars_of_kind(db, reev=False) if history is None else history.cars(False)
     if not ev_ids:
         return displayed
     # Only the trips and records around the rows shown: three trips on Overview read three trips'
@@ -309,7 +314,7 @@ def select_energy(db, displayed):
     if span is not None:
         iso = [datetime.fromtimestamp(t, timezone.utc).isoformat() for t in span]
         window, args = " AND started_at <= ? AND ended_at >= ?", (iso[1], iso[0])
-    raw = {
+    raw = history.raw if history is not None else {
         r["id"]: dict(r) for r in db.execute("SELECT * FROM trips WHERE ended_at IS NOT NULL" + window, args)
         if r["vehicle_id"] in ev_ids
     }
@@ -317,12 +322,14 @@ def select_energy(db, displayed):
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     links = set()
     if "api_lab_cloud_trip_links" in tables:
-        links = {r[0] for r in db.execute("SELECT trip_id FROM api_lab_cloud_trip_links")}
+        links = history.links if history is not None else {r[0] for r in db.execute("SELECT trip_id FROM api_lab_cloud_trip_links")}
     records = {}
     conflicts = set()
     speeds = {}
     if "api_lab_cloud_history_records" in tables:
-        for row in db.execute("SELECT payload_json FROM api_lab_cloud_history_records WHERE kind='mileage'"):
+        source = history.mileage() if history is not None else db.execute(
+            "SELECT payload_json FROM api_lab_cloud_history_records WHERE kind='mileage'")
+        for row in source:
             try:
                 record = json.loads(row[0])
                 vin = record["vin"]
@@ -346,7 +353,7 @@ def select_energy(db, displayed):
         del records[key]
     # The window, the bisection and the 90-second tolerance live in _TripIndex — the fuel selection
     # asks the same question of the same records, and two copies of it would drift.
-    index = _TripIndex(raw, bounds, vehicles)
+    index = _TripIndex(raw, bounds, vehicles, history.budget if history else None)
 
     assigned = {}
     assigned_keys = {}
