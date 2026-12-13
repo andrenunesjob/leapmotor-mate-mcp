@@ -158,7 +158,25 @@ def test_changed_effect_requires_another_decision(fx, mode):
         fx.after_prompt = lambda: setattr(fx, 'version', 2)
         result = fx.call(mode)
         assert 'confirmation_token' not in result
+        assert fx.events()[-2:] == [('accept', 'done'), ('no_start', 'conflict')]
     assert result['code'] == 'conflict' and result['preview']['version'] == 2 and not fx.writes
+
+
+@pytest.mark.parametrize('mode', ['legacy', 'form'])
+@pytest.mark.parametrize(('veto', 'code'), [('revocation', 'forbidden'), ('policy', 'conflict'), ('busy', 'not_ready')])
+def test_accept_is_audited_even_when_dispatch_is_blocked(fx, mode, veto, code, monkeypatch):
+    def during_prompt():
+        if veto == 'revocation':
+            revoke_token(fx.store, fx.token_id)
+        elif veto == 'policy':
+            fx.generations[OP] += 1
+        else:
+            monkeypatch.setattr(confirm, '_LOCK', SimpleNamespace(acquire=lambda timeout: False))
+
+    fx.after_prompt = during_prompt
+    assert fx.call(mode) == {'code': code}
+    assert not fx.writes
+    assert fx.events() == [('request', 'confirmation_required'), ('accept', 'done'), ('no_start', code)]
 
 
 @pytest.mark.parametrize('mode', ['form', 'legacy'])

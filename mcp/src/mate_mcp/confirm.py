@@ -282,10 +282,10 @@ class _Call:
         finally:
             if reserved:
                 self.app.release_elicitation(self.scope)
-            if decision != 'accept':
-                with anyio.CancelScope(shield=True):
-                    await anyio.to_thread.run_sync(self.record, 'decline' if decision == 'decline' else 'cancel',
-                                                   Outcome.CANCELLED)
+            event = decision if decision in ('accept', 'decline') else 'cancel'
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(self.record, event,
+                                               Outcome.DONE if event == 'accept' else Outcome.CANCELLED)
         return decision == 'accept'
 
     def pending(self, db):
@@ -346,20 +346,22 @@ class _Call:
                 if spent.rowcount != 1:
                     raise ToolError(Error.INVALID_ARGUMENT)
                 self.event(db, 'token_use', Error.CONFLICT if changed else Outcome.DONE)
-            elif approval.effect:
-                self.event(db, 'accept', Error.CONFLICT if changed else Outcome.DONE)
+            elif changed:
+                self.event(db, 'no_start', Error.CONFLICT)
             conflict = self.conflict(db, principal, preview, fresh) if changed else None
             self.commit(db, approval)
             return approval, conflict
 
     def dispatch(self, approval):
         if not _LOCK.acquire(timeout=2):
+            if approval and approval.effect:
+                self.record('no_start', Error.NOT_READY)
             raise ToolError(Error.NOT_READY)
         try:
-            approval, stop = self.prepare(approval)
-            if stop:
-                return stop
             try:
+                approval, stop = self.prepare(approval)
+                if stop:
+                    return stop
                 with _writer(self.app.store) as db:
                     config, principal, required = self.authorize(db)
                     preview, fresh, changed = self.check(config, principal, required, approval)
@@ -373,9 +375,11 @@ class _Call:
                 outcome = work()
                 if not isinstance(outcome, Outcome):
                     outcome = Outcome.UNKNOWN
-            except Exception:
+            except Exception as exc:
                 if not self.gate.started:
-                    self.record('no_start', Outcome.CANCELLED)
+                    if approval is not None:
+                        reason = Error(exc.details['code']) if isinstance(exc, ToolError) else Outcome.CANCELLED
+                        self.record('no_start', reason)
                     raise
                 outcome = Outcome.UNKNOWN
             try:
