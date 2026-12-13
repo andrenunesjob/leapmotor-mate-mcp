@@ -52,6 +52,10 @@ def test_stored_schedules(native, tmp_path):
             assert not partial["complete"] and "fingerprint" not in partial and partial["observed_at"] is None
         assert call("charge_schedule")["data"] == {"enabled": False, "start": "23:00", "end": None}
         assert call("charge_plan")["data"] == {"target_percent": 80}
+        for vin in ("SYNTHETIC_B", "SYNTHETIC_A"):
+            native.setting("active_vehicle_vin", vin)
+            assert call("charge_plan", "C10")["code"] == "not_ready"
+            assert call("charge_plan", "T03")["data"] == {"target_percent": 80}
         ready = call("ready_automation")
         assert ready["data"]["enabled"] and ready["fingerprint"] == fingerprint(ready["data"])
         assert not call("ready_automation", "C10")["data"]["enabled"]

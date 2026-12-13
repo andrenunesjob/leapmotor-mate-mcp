@@ -1,7 +1,9 @@
 """Explicit, non-secret settings projections. No connection tests or key creation."""
+import os
 import re
 from datetime import datetime, timezone
 
+import crypto
 import db_reader as mate
 import demo
 import units
@@ -9,6 +11,7 @@ from mcp import types
 
 from ..catalog import CATALOG
 from ..vehicles import Vehicles
+from ..results import Error, ToolError
 
 
 _NAME = "mate_get_settings"
@@ -30,6 +33,17 @@ DEFINITION = types.Tool(
 )
 
 
+def supervisor_configured():
+    return bool(os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HASSIO_TOKEN"))
+
+
+def require_existing_key(*settings):
+    if os.environ.get("MATE_SECRET_KEY") or crypto._key_path().is_file():
+        return
+    if any(crypto.is_encrypted(mate.get_setting(key)) for key in settings):
+        raise ToolError(Error.INTEGRATION_UNAVAILABLE)
+
+
 def _number(key, default):
     value = mate.get_setting(key, str(default))
     return int(value) if re.fullmatch("[0-9]{1,9}", value or "") else None
@@ -44,6 +58,8 @@ def _instance(all_settings):
     for service, keys in {"mqtt": ("mqtt_broker",), "ntfy": ("ntfy_topic",), "wallbox": ("ha_url", "ha_token")}.items():
         data[service] = {"enabled": mate.get_setting(service + "_enabled") == "1",
                          "settings_present": all(bool(mate.get_setting(k)) for k in keys)}
+    if supervisor_configured():
+        data["wallbox"]["settings_present"] = True
     if all_settings:
         language = mate.get_language()
         data.update(language=language if re.fullmatch("[a-z]{2}(?:[-_][a-zA-Z]{2})?", language) else None,

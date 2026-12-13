@@ -138,27 +138,31 @@ def test_connection() -> dict:
         return {"ok": False, "error": str(e)}
 
 
-def _fetch_states() -> list[dict]:
-    """Raw /api/states body, or [] on any failure/misconfiguration. Shared by every
+def _fetch_states(*, strict: bool = False) -> list[dict]:
+    """Return [] on failure by default. Strict callers get ConnectionError so they can
+    distinguish an outage from an empty /api/states response. Shared by every
     entity-discovery helper (wallbox, dynamic price, …) so each is a pure filter over
     one bulk fetch instead of its own HTTP round-trip."""
-    if not is_configured():
-        return []
-    try:
-        status, body = _request("/api/states")
-    except Exception:  # noqa: BLE001
-        return []
-    return body if status == 200 and isinstance(body, list) else []
+    if is_configured():
+        try:
+            status, body = _request("/api/states")
+            if status == 200 and isinstance(body, list):
+                return body
+        except Exception:  # noqa: BLE001
+            pass
+    if strict:
+        raise ConnectionError("Home Assistant states unavailable")
+    return []
 
 
-def list_entities(only_wallbox: bool = True) -> list[dict]:
+def list_entities(only_wallbox: bool = True, *, strict: bool = False) -> list[dict]:
     """Return entities as {entity_id, name, state, unit, device_class}.
 
     When only_wallbox, keep entities whose id/name matches a charger keyword
     or whose device_class is power/energy/current/voltage. Name matches are
     ranked first so the user's actual wallbox surfaces at the top of the list.
     """
-    body = _fetch_states()
+    body = _fetch_states(strict=True) if strict else _fetch_states()
     out: list[dict] = []
     custom_kw = _parse_wb_keywords()          # one settings read for the whole scan
     keywords = custom_kw or _WB_KEYWORDS
