@@ -1,11 +1,11 @@
 # Phase 0. Foundation
 
-The owner does a short setup first, then PR 01 is agent-run and lands before any other PR starts. It gives every later PR one contract for tool registration, configuration, results, token checks, vehicle targeting, fakes, and CI. PR 01b is owner-run setup against the live network and Grok Bot. PRs 02–06 start when PR 01 merges and do not wait for 01b. Use the baseline in the [development specification](../DEVELOPMENT-SPEC.md#objective-and-baseline). Record the actual fork base SHA and reconcile it with that baseline.
+The owner does a short setup first, then PR 01 is agent-run and lands before any other PR starts. It gives every later PR one contract for tool registration, configuration, results, token checks, vehicle targeting, fakes, and CI. The owner waived the live PR 01b probe. PRs 02–06 start when PR 01 merges and do not wait for 01b. Use the baseline in the [development specification](../DEVELOPMENT-SPEC.md#objective-and-baseline). Record the actual fork base SHA and reconcile it with that baseline.
 
 | Landing order | Branch | Depends on | Handoff |
 | --- | --- | --- | --- |
 | 01 | `feature/01-mcp-foundation` | Baseline | Catalog, config schema, errors and outcomes, inventory with symbol owners, fakes, CI, entry point, and token command for PRs 02–06 |
-| 01b | Owner-run, no branch | 01 | Live route, Grok Bot connection, and measured client limits for the coordinator |
+| 01b | Waived, no branch | 01 | Optional live client measurements |
 
 ## Owner setup before PR 01
 
@@ -39,18 +39,20 @@ All checks are agent-run.
 | Catalog and docs | `python mcp/scripts/check_docs.py .` and a test that compares `catalog.py` with the spec's catalog table | Both pass. Removing a tool from either side fails the test. |
 | Docker and browser | Build the untouched upstream image and the fork image with separate disposable volumes. Exercise setup incomplete, login, `/healthz`, demo, MCP off and on, MCP on in demo mode with a persistent `MATE_MCP_DIR`, and shutdown. | Both start and keep Mate's browser journeys. The SDK lifespan starts and stops once. Rejected MCP requests make zero provider calls. |
 
-## PR 01b. Live route and Grok Bot (owner-run)
+## PR 01b. Optional live route and Grok Bot probe
+
+The owner waived this procedure. The steps and verification table below apply only if the owner elects to run it later.
 
 Follow `mcp/scripts/probe-grok.md` from PR 01. The production Mate container on port `4000` stays untouched. Build the image from `mcp` after PR 01 merges and run it as a second container, for example `mate-mcp-probe`, with `MATE_DEMO=1`, host port `4001`, and its own volume, so its `/data/mcp/` keeps the probe `config.toml` (`enabled = true`, `probe = true`, the MagicDNS name in `allowed_hosts`) and the token. Remove the container after the probe.
 
-- [ ] Set up the [Tailscale route](../DEVELOPMENT-SPEC.md#main-route-tailscale) on the free plan: `tailscale serve --bg --https=443 --set-path=/mcp http://127.0.0.1:4001/mcp` for the probe container. PR 13's release moves it to `4000`. Leave the tailnet policy as it is. If the Tailscale route cannot work, stop and decide on the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel).
+- [ ] Set up the [Tailscale route](../DEVELOPMENT-SPEC.md#main-route-tailscale) on the free plan: `tailscale serve --bg --https=443 --set-path=/mcp http://127.0.0.1:4001/mcp` for the probe container. Leave the tailnet policy as it is. If the Tailscale route cannot work, stop and decide on the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel).
 - [ ] Create a token with `docker exec mate-mcp-probe python -m mate_mcp.tokens create`, add the "Remote HTTPS" connector in Grok Bot, and run discovery. Record which forwarded-address header `tailscale serve` sets, from the audit row of a request with a wrong token.
 - [ ] Record how many of the 35 probe tools Grok Bot lists and can call, and the largest result `probe_size` can return to it.
 - [ ] Call `probe_confirm`. Record whether the prompt reaches the owner, and whether the bot can answer it alone, for example from a scheduled task.
 - [ ] Call `probe_export` and record whether Grok Bot hands the embedded CSV to the owner.
 - [ ] Store a dummy secret in Grok Bot's vault or a secure secret card and record whether Grok Bot can pass it to `probe_secret` without the value appearing in the chat.
 - [ ] Set `probe = false`, restart the container, and run discovery and `mate_list_vehicles` against the demo data.
-- [ ] Give the results to the coordinator, who opens a PR adding them as `mcp/PROBE-RESULTS.md` for the owner to merge. If Grok Bot lists fewer than 35 tools or accepts less than 2 MB, the coordinator updates the catalog or the size bound in the spec before PRs 02–05 merge.
+- [ ] Give the coordinator the observed results without credentials or addresses. Report any catalog or size issues.
 
 ### Verification
 
@@ -61,4 +63,4 @@ Follow `mcp/scripts/probe-grok.md` from PR 01. The production Mate container on 
 
 ## Exit gate
 
-PR 01 records the base SHA and lands every shared contract above with CI green. PRs 02–06 can start. PRs 02–05 do not merge until `mcp/PROBE-RESULTS.md` and any catalog or size-bound change it causes have merged.
+PR 01 records the base SHA and lands every shared contract above with CI green. PRs 02–06 can start.

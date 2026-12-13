@@ -21,7 +21,7 @@ PR 12 closes the inventory and puts every remaining Mate operation within the ag
 - [ ] Own the fork image and its own image name, the example Compose file, the example `config.toml`, the `tailscale serve` command, and the backup and rollback procedure. Write them in `mcp/README.md` together with the Grok Bot connector fields and token rotation.
 - [ ] Implement the [Cloudflare Tunnel fallback](../DEVELOPMENT-SPEC.md#fallback-route-cloudflare-tunnel) checks in `mcp/src/mate_mcp/cloudflare.py`, registered through PR 01's `auth.py` hook list: with `route = "cloudflare"`, validate the `Cf-Access-Jwt-Assertion` signature against the team's published keys, issuer, audience, and expiry on every request. Ship an example `cloudflared` ingress file and document the Access application, WAF, and rate-limit rules. The fallback stays off by default.
 - [ ] Add `mcp/scripts/update-upstream.sh` as described in the [main spec](../DEVELOPMENT-SPEC.md#monthly-update), and test it against a local scratch repository with a clean merge and a seeded conflict.
-- [ ] Write `mcp/RELEASE-CHECKLIST.md`, the owner's steps after this PR merges: deploy the candidate on port `4000`, move `tailscale serve` from the probe container to `4000`, remove the probe container, run the three journeys, rehearse `update-upstream.sh` once against a real upstream release, and test a rollback.
+- [ ] Write `mcp/RELEASE-CHECKLIST.md`, the owner's steps after this PR merges: deploy the candidate on port `4000`, publish only `/mcp` through `tailscale serve` on the release route, verify the forwarded address header, run the three journeys, rehearse `update-upstream.sh` once against a real upstream release, and test a rollback.
 
 ### Verification
 
