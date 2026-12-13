@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse, Response
 
 from .admission import Budget, Exchange, Session, post_key
 from .auth import origin_allowed, request_credential, source_address
+from . import confirm
 from .config import ConfigLoader
 from .results import Error, ToolError
 from .server import MateServer, result
@@ -95,8 +96,8 @@ class SDKManager(StreamableHTTPSessionManager):
 
 class ForkApp:
     def __init__(self, web, directory, *, browser_http=None, auth_hooks=(), list_vehicles=None):
-        self.confirmation = None
-        self.loader = ConfigLoader(directory)
+        self.confirmation = confirm
+        self.loader = ConfigLoader(directory, observe=confirm.RuleGenerations().observe)
         self._store = None
         self.auth_hooks = tuple(auth_hooks)
         self.browser_http = browser_http or web

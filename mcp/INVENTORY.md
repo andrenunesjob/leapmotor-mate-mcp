@@ -333,7 +333,7 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 
 | Symbol / documentation | Disposition | Scope, effect and availability | Owner / test |
 | --- | --- | --- | --- |
-| `mate_mcp.audit` | `get_audit_log` | I admin, safe audit summaries only; not native logs. | 06 `test_pr01_state.py` (storage), `test_pr06_*` |
+| `mate_mcp.audit`, `mate_mcp.tools.mate_get_audit_log` | `get_audit_log` | I admin + control enabled on every page. Filtered MCP events only, not auth failures or native logs. Refuse a required confirmation rule. | 06 `test_pr06_audit.py`, `test_pr06_migration.py` |
 | `web/db_reader.py:log_command`, `settle_command`; spec Command status | `get_command_status` | V read. Native readback settles same VIN/log row. No generic diagnostics or retry. | 09 `test_a_command_is_settled_by_the_cars_state.py` |
 | `web/capability_profile.py:command_shown`, `charge_schedule_advanced`; `ui_command_access.command_allowed`; `docs/CAPABILITY-PROFILE.md` | `get_vehicle.capabilities` plus command/schedule gates | V read/specific control per operation. Authority is build/model, provider ability, remembered refusal and evidence; unsupported entries unavailable. | 02/05/10 `test_ability_gated_commands.py`, `test_pr02_*` |
 | `web/demo.py:is_demo`, `poller/seed_demo.py` | `list_vehicles`, `admin.demo_mode` | I read/admin, independent demo DB, no cloud or poller; simulated controls require the same applicable gates. | 01/12 `test_demo.py`, `test_pr01_launcher.py` |
