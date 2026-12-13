@@ -38,6 +38,8 @@ Begin with step 1 and send me the board.
 
 ## 2. PR agent
 
+Use the [stage prompts](STAGE-PROMPTS.md) to resume existing branches or dispatch work items 07 through 13.
+
 The CTO sends this to a fresh agent for each card, filling in the placeholders.
 
 ```text
