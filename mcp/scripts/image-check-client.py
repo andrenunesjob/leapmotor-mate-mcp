@@ -145,8 +145,10 @@ def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
     # Reading an SSE result can finish before the server releases its request ID.
     with rpc(headers, "tools/list", id=2) as discovery:
         tools = rpc_result(discovery, "tools/list", id=2).get("tools")
-        assert (isinstance(tools, list) and len(tools) == 1 and isinstance(tools[0], dict)
-                and tools[0].get("name") == "mate_list_vehicles"), "tools/list: unexpected tool catalog"
+        from mate_mcp.catalog import CATALOG
+
+        expected = [t.name for t in CATALOG.values() if t.implemented and t.scope == "read"]
+        assert [t["name"] for t in tools] == expected, "tools/list: unexpected tool catalog"
     with rpc(headers, "tools/call", {"name": "mate_list_vehicles"}, id=3) as listing:
         answer = rpc_result(listing, "tools/call", id=3)
         if mode == "demo":

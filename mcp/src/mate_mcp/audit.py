@@ -1,4 +1,5 @@
 import ipaddress
+from contextlib import nullcontext
 import re
 import time
 
@@ -20,14 +21,24 @@ def audit_auth_failure(store: Store, source_ip: str | None) -> None:
 
 
 def audit_operation(store: Store, principal: Principal, operation: str, outcome: Outcome | Error, *,
-                    target: str | None = None, mate_log_id: int | None = None) -> None:
+                    target: str | None = None, mate_log_id: int | None = None,
+                    db=None, event: str = "operation") -> None:
     """Record catalog metadata, never caller-provided summary text or inputs."""
     if operation not in OPERATIONS or not isinstance(outcome, (Outcome, Error)):
         raise ValueError("invalid audit operation or outcome")
     if target is not None and target != "instance" and not _OPAQUE_TARGET.fullmatch(target):
         raise ValueError("invalid audit target")
-    with store.connect() as db:
-        db.execute("""
-            INSERT INTO audit (at, agent, target, operation, summary, outcome, mate_log_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (int(time.time()), principal.agent, target, operation, operation, outcome.value, mate_log_id))
+    if event not in {"operation", "request", "accept", "decline", "cancel", "token_use", "no_start"}:
+        raise ValueError("invalid audit event")
+    values = (int(time.time()), principal.agent, target, operation, operation, outcome.value, mate_log_id)
+    with (store.connect() if db is None else nullcontext(db)) as db:
+        if event == "operation":
+            db.execute("""
+                INSERT INTO audit (at, agent, target, operation, summary, outcome, mate_log_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, values)
+        else:
+            db.execute("""
+                INSERT INTO audit (at, agent, target, operation, summary, outcome, mate_log_id, event)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (*values, event))
