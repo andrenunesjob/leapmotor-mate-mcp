@@ -404,3 +404,16 @@ All calls below run in the same synchronous worker inside a read-only SQLite sna
 | `db_reader._split_track_gaps`, `get_similar_trips`, `_learned_wallbox_location`, `_station_clusters` | Owned tracks and charge groups produce gap-separated routes, comparable drives and stations under location permission. | `test_pr03_bounds.py`, `test_pr03_parity.py` |
 | `db_reader.get_charge_power_curve`, `_charge_group_stats`, `_gross_figures`, `_metered_at_home`, `_billed_kwh`, `billed_basis`, `is_manual_charge`, `charges_totals`, `price_coverage` | A checked charge ID and sample window give aligned channels. Checked groups preserve per-piece billing, free and unpriced totals. | `test_pr03_history.py`, `test_pr03_parity.py` |
 | `db_reader.get_setting`, `PRICE_KEYS`, `get_cost_config`, `get_dynamic_price_entity_for`, `get_custom_kwh_entity_for` | Saved settings yield per-type tariffs, bands and HOME sensor references. | `test_pr03_transport.py` |
+
+## PR 04 passive read contracts
+
+All readers run synchronously inside the verified vehicle scope. No browser handlers, provider cache loaders, conversion or detection jobs run. Reproduce with `python -m pytest mcp/tests/test_pr04_statistics.py`.
+
+| Reader | Input and output | Boundary |
+| --- | --- | --- |
+| `db_reader.get_stats_summary`, `get_stats_grouped`, `get_efficiency_vs_temp`, `stats_chart` | Native totals, local months, temperature series and bounded charts via `chart_available` and `chart_params.picked` | Explicit local ID for chart, no integration series. Fuel gated by REEV. |
+| `db_reader._get`, `get_last_charge_end`, `energy_counter_snapshots` | VIN and optional window, latest counters or actual sampled intervals | Read-only connection. Empty and missed samples differ. No ranking or plugin reconstruction. |
+| `db_reader.get_monthly_report`, `display_tz_name`, `get_currency_code` | Local month, totals, coverage, daily figures | Refuse browser month fallback. Driving cloud comparison unavailable. |
+| `db_reader._signal_moments`, `_trip_moments`, `_charge_moments`, `_command_moments` | Bounded events grouped by observation time using `events_live` and `_present_event` | Project before search and paging. Keep sessions and commands separate. |
+| `db_reader.reev_total_consumption`, `reev_fuel_summary`, `_fill_is_capped`, `_local_dt` | REEV totals and stored purchase or detection rows | Query only existing tables with exact vehicle ID. Keep pending detections out of purchase totals. |
+| `maintenance.compute`, `events`, `tyre_seasons`, `db_reader.get_vehicle`, `get_latest_status` | Service intervals, logbook and recorded tyre seasons | Optional `preview_legacy` reads fixed days only when no tyre events exist. Browser conversion stays unchanged. Withhold potentially location-bearing notes unless both scopes are granted. |
