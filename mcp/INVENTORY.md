@@ -48,20 +48,20 @@ Identifiers in the second column are the exact `web/main.py` handler names; look
 | GET `/api/battery-health` | `battery_health_section` | `get_battery.health` / V | Samples, usable capacity and SoH; REEV and data gates. | 02 `test_battery_soh_refinements.py` |
 | GET `/api/measured-capacity` | `measured_capacity` | `get_vehicle.pack` / V | Shows measured capacity distinct from nominal pack. | 02 `test_pr02_*` |
 | GET `/api/battery-vampire` | `battery_vampire_section` | `get_battery.parked_drain` / V | Observed parking drain; missing evidence is not zero. | 02 `test_pr02_*` |
-| GET `/trips` | `trips_page` | `get_trips.list` / V | Owned trips and timeline; notes/tags use field scopes. | 03 `test_every_page_shows_only_the_selected_car.py` |
-| GET `/api/trips/calendar`, `/api/trips/calendar/day` | `trips_calendar`, `trips_calendar_day` | `get_trips.calendar` / V | Calendar and day drawer use the selected period, not different writes. | 03 `test_trips_calendar_search.py` |
-| GET `/api/trips/search` | `trips_search` | `get_trips.search` / V | Search filters including location/text gates. | 03 `test_trips_calendar_search.py` |
-| GET `/trips/{trip_id}` | `trip_detail` | `get_trips.detail` / V | Owned trip, metadata, speed/energy/elevation. | 03 `test_pr03_*` |
-| GET `/trips/{trip_id}/route.svg` | `trip_route_svg` | R around `get_trips.route` / V + `location` | Draws same route points as tool, no write. | 03 `test_vehicle_scoping.py` |
-| GET `/trips/{trip_id}/similar` | `trip_similar` | `get_trips.similar` / V | Owned trip, same route/calculation thresholds. | 03 `test_similar_trips.py` |
-| GET `/map` | `map_page` | `get_trips.map` / V + `location` | Tracks/stations and point counts; native map settings remain separate. | 03 `test_pr03_*` |
-| GET `/charges` | `charges_page` | `get_charges.list`, `get_charges.detail` / V | Same handler's highlight view selects owned charge. | 03 `test_charges_calendar_search.py` |
-| GET `/api/charges/calendar`, `/api/charges/calendar/day` | `charges_calendar`, `charges_calendar_day` | `get_charges.calendar` / V | Same calendar projection and drawer, depending on range. | 03 `test_charges_calendar_search.py` |
-| GET `/api/charges/search` | `charges_search` | `get_charges.search` / V | Owned charges and qualified text/location filters. | 03 `test_charges_calendar_search.py` |
-| GET `/charges/{charge_id}/curve.svg`, `/api/charge/{charge_id}/power-chart` | `charge_curve_svg`, `charge_power_chart` | R around `get_charges.curve` / V | Chart vs SVG reuse owned charging series; include matching measurement units. | 03 `test_pr03_*` |
-| GET `/api/charges/{charge_id}/place` | `charge_place_picker` | `get_charges.places` / V + `location` | Reads options for owned charge, no location is changed. | 03 `test_charge_location_manual_name_gate.py` |
-| GET `/api/charges/import-template.csv` | `charges_import_template` | `get_charges.import_template` / I | Static template, not upload or import. | 03 `test_charge_import.py` |
-| GET `/costs` | `costs_page` | `get_prices.config`, `get_prices.coverage` / I,V | Tariffs and coverage; observed cost vs estimated or unpriced. | 03 `test_cost_card_energy_balance.py` |
+| GET `/trips` | `trips_page` | `get_trips.list` / V | Owned groups, driving durations and stored energy. Notes require `record_text`, places require `location`. | 03 `test_pr03_trips.py` |
+| GET `/api/trips/calendar`, `/api/trips/calendar/day` | `trips_calendar`, `trips_calendar_day` | `get_trips.calendar` / V | Local month, day or inclusive day range. Each range page includes complete day and range totals, including charging between days. | 03 `test_pr03_parity.py` |
+| GET `/api/trips/search` | `trips_search` | `get_trips.search` / V | Search visible fields only. Compute totals before paging. | 03 `test_pr03_transport.py` |
+| GET `/trips/{trip_id}` | `trip_detail` | `get_trips.detail` / V | Owned trip, speed, energy and cost. Only `location` permits the destination-charge lookup and markers. | 03 `test_pr03_trips.py`, `test_pr03_bounds.py` |
+| GET `/trips/{trip_id}/route.svg` | `trip_route_svg` | R around `get_trips.route` / V + `location` | Stored segments with gaps, endpoints and sample counts. | 03 `test_pr03_parity.py` |
+| GET `/trips/{trip_id}/similar` | `trip_similar` | `get_trips.similar` / V | Check ownership first. Without `location`, give a reason and do not compare routes. | 03 `test_pr03_trips.py`, `test_similar_trips.py` |
+| GET `/map` | `map_page` | `get_trips.map` / V + `location` | Saved tracks and station summaries use the saved map settings, never the live car. | 03 `test_pr03_bounds.py` |
+| GET `/charges` | `charges_page` | `get_charges.list`, `get_charges.detail` / V | Owned sessions include elapsed pauses, per-piece billing bases and group overrides. Undated rows sort last. | 03 `test_pr03_bounds.py` |
+| GET `/api/charges/calendar`, `/api/charges/calendar/day` | `charges_calendar`, `charges_calendar_day` | `get_charges.calendar` / V | Local month, day or inclusive day range. Full day and range totals distinguish billed from battery kWh and free from unpriced. | 03 `test_pr03_parity.py` |
+| GET `/api/charges/search` | `charges_search` | `get_charges.search` / V | Search visible fields and billed kWh. Station filters require `location`. Totals cover all matches. | 03 `test_pr03_transport.py`, `test_pr03_bounds.py` |
+| GET `/charges/{charge_id}/curve.svg`, `/api/charge/{charge_id}/power-chart` | `charge_curve_svg`, `charge_power_chart` | R around `get_charges.curve` / V | Stored series only, aligned channels and break indices. Parent spans the group, child selects its own window. | 03 `test_pr03_parity.py` |
+| GET `/api/charges/{charge_id}/place` | `charge_place_picker` | `get_charges.places` / V + `location` | Saved options for the same car only. Keep the charge's stored attribution separate from current names and rates. | 03 `test_pr03_history.py` |
+| GET `/api/charges/import-template.csv` | `charges_import_template` | `get_charges.import_template` / I | Static CSV template only. | 03 `test_pr03_parity.py` |
+| GET `/costs` | `costs_page` | `get_prices.config`, `get_prices.coverage` / I,V | Instance tariffs exclude places. Vehicle coverage divides spend by priced sessions' billed kWh, including free sessions. | 03 `test_pr03_history.py` |
 | POST `/api/trips/{trip_id}/note` | `set_trip_note` | `update_trips.metadata` / V | Note, classification, drive mode and One-Pedal fields; only owned trip. | 07 `test_user_notes.py` |
 | POST `/api/trips/{trip_id}/places` | `trip_look_up_places` | `update_trips.lookup_places` / V + `location` | Provider lookup and owned address enrichment. | 07 `test_pr07_*` |
 | POST `/api/trips/{trip_id}/convert-ec` | `trip_convert_ec` | `update_trips.use_official_energy` / V | Fetches official energy, then updates owned record if usable. | 07 `test_pr07_*` |
@@ -164,7 +164,7 @@ Identifiers in the second column are the exact `web/main.py` handler names; look
 | POST `/api/settings/prices` | `save_prices` | `update_prices.set_flat` / I | Writes flat tariffs; does not reprice arbitrarily. | 08 `test_pr08_*` |
 | POST `/api/costs/mode` | `save_cost_mode` | `update_prices.set_mode` / I | Selects effective tariff mode. | 08 `test_dynamic_price_cost.py` |
 | POST `/api/costs/tou` | `save_cost_tou` | `update_prices.set_tou_bands` / I | Writes time-of-use bands with native validation. | 08 `test_pr08_*` |
-| GET `/api/costs/dynamic-entities`, `/api/costs/custom-kwh-entities` | `dynamic_price_entities`, `custom_kwh_entities` | R around `get_prices.config` / I | Two distinct sensor filters, both project eligible HA choices without saving. | 03 `test_pr03_*` |
+| GET `/api/costs/dynamic-entities`, `/api/costs/custom-kwh-entities` | `dynamic_price_entities`, `custom_kwh_entities` | `get_prices.config` / I for saved references, `get_wallbox.entities` / I for live choices | 03 reads configured HOME sensor IDs offline. 05 uses `ha_client.list_price_entities` and the energy filter in `ha_client.entities_for_role` for the two live pickers. | 03 `test_pr03_transport.py`, 05 `test_pr05_*` |
 | POST `/api/costs/dynamic` | `save_cost_dynamic` | `update_prices.set_dynamic_sensor` / I | Sets HA price sensor. | 08 `test_dynamic_price_cost.py` |
 | POST `/api/costs/custom-kwh` | `save_cost_custom_kwh` | `update_prices.set_custom_kwh_sensor` / I | Sets meter for billed energy. | 08 `test_billed_energy.py` |
 | GET `/settings` | `settings_page` | `get_settings.all` / I,V | Shows effective policy and capabilities; integration secrets write-only. | 05 `test_pr05_*` |
@@ -352,9 +352,10 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 | --- | --- | --- |
 | `poller/mate_api_runtime/api_v2_bridge.py:NewAPIClient._wire` | Coordinator | Fork web and poller entry points register the optional observer. Desktop has no MCP dependency. Observe only after native acceptance of a complete vehicle list. No change to scheduling or requests. |
 | `web/command_client.py:LeapmotorSession.refresh_membership`, `read_verified_vin` | 01 | Historical helpers excluded from MCP reads. |
+| `web/db_reader.py:polling_summary` | 02 | Optional vehicle filter for MCP. Preserve all-vehicle default for browser diagnostics and shared login counts. |
 | `run.sh`: fork dispatch immediately after `DEMO_ACTIVE` derivation | 01 | Select the fork supervisor only for the fork image; preserve upstream setup, flags, and unchanged standard launch/supervision. |
 | `web/command_client.py:LeapmotorSession.get_fresh_signals`, `get_car_picture`, `get_car_picture_package` | 02 | Browser only. MCP reads never invoke these helpers. |
-| `web/db_reader.py:get_trip_detail`, `get_trip_track`, `get_trip_route`, `get_charge`, `get_charge_power_curve`, `search_trips`, `search_charges`; `web/main.py:_trips_search_ctx` | 03 | Read-side vehicle/record scoping and scoped search; later write/export PRs use the same read contract without editing these readers. |
+| `web/db_reader.py:history_snapshot`, `get_trips`, `get_trip_detail`, `get_similar_trips`, `get_trip_track`, `get_trip_route`, `get_charge`, `get_charge_power_curve`, `search_trips`, `search_charges`, place, billing and calendar reducers; `web/trip_energy.py` cached measurements; `web/main.py:_trips_search_ctx` | 03 | One read-only snapshot per request. Pass verified inputs to native reducers without changing browser defaults. Later write/export PRs reuse the read contract. `test_pr03_transport.py` checks every view through production SDK dispatch. |
 | `web/command_client.py:LeapmotorSession.get_energy_breakdown`, `get_energy_breakdown_range`, `get_consumption_rank`, `get_cumulative_summary`, `get_plugin_consumption` | 04 | Browser only. MCP reads never invoke these helpers. |
 | `web/main.py:_report_month_bounds`; `web/db_reader.py:list_fuel_purchases`, `list_fuel_detected`, `get_fuel_calendar_month`, `get_fuel_calendar_day`; `web/maintenance.py:compute`, `events_view`, `tyre_seasons` | 04 | Calendar/cost/report readers and non-mutating fuel/tyre observations. PR 07 exclusively owns write functions. |
 | `web/command_client.py:LeapmotorSession.get_charge_plan`, `get_charge_schedule`, `get_climate_schedule`, `get_prepare_car_schedule` | 05 | Browser only. MCP reads never invoke these helpers. |
@@ -383,6 +384,40 @@ If later inspection finds a needed extraction not assigned here, the coordinator
 | `NewAPIClient._wire`, `membership.observe_list` | Successful native list, account and receipt time | Under native session lock, atomically replace MCP membership only for two valid buckets. Older observations cannot overwrite newer ones. No provider calls. | `test_pr01_targeting.py` |
 | `demo.is_demo` | Fork inherits native demo flag | Only selected demo database rows; isolated membership namespace and no cloud calls. | `test_pr01_socket.py`, upstream `test_demo.py` |
 | `web/main.py:app`, `_web_listen_host`, `_KEEP_ALIVE_S`; `run.sh` | Native serving app, host, port and keep-alive settings | One native lifespan; browser middleware receives original browser routes; fork transport has independently authenticated raw ASGI ingress. | `test_pr01_transport.py` |
+
+## Adapter dependencies for PR 02
+
+| Symbols | Contract and side effects | Evidence |
+| --- | --- | --- |
+| `db_reader.get_latest_status`, `data_link`, `polling_summary`, `open_trip`, `open_charge`, `open_charge_session_energy`, `get_tyre_pressure_days`, `get_v2l_status` | Read on one vehicle-scoped worker. Pass the local ID to polling explicitly. Project sensor values and omit location without its scope. | `test_pr02_reads.py` |
+| `db_reader.get_vehicle`, `is_reev_car`, `get_battery_capacity_kwh`, `get_soh_reference_kwh`, `get_battery_health`, `get_vampire_drain`, `get_last_full_charge`, `capability_profile.is_shown` | Local measurements and configured settings in the same scope. Never return the settings dictionary or VIN. | `test_pr02_reads.py` |
+
+## PR 03 history adapter dependencies
+
+All calls below run in the same synchronous worker inside a read-only SQLite snapshot. They never invoke a provider. Vehicle views use the verified local ID and VIN, including a membership recheck after the read. Price configuration is instance-wide. The CSV import template is static.
+
+| Source | Input and result | Contract proof |
+| --- | --- | --- |
+| `db_reader.history_snapshot`, `display_tz_name`, `get_currency_code`, `_local_dt`, `_local_iso` | Request budget, local date boundaries and timestamps give one bounded read with local calendar totals and UTC output. | `test_pr03_bounds.py`, `test_pr03_transport.py` |
+| `db_reader.get_trips`, `get_trip_detail`, `_localized_trips`, `search_results_total_trips`, `trips_day_totals` | Verified trip groups and charge IDs produce cards, details and totals for the scoped population. | `test_pr03_trips.py`, `test_pr03_parity.py` |
+| `trip_energy.select_energy`, `cloud_fuel_by_trip`, `db_reader._compose_priced`, `_wac_blend`, `_fuel_wac_blend`, `_stock_from_history`, `reev_tank_l`, `get_battery_capacity_kwh` | VIN-filtered cached mileage, owned trip segments, purchases and charges yield per-trip energy, fuel and cost. | `test_pr03_bounds.py`, `test_pr03_trips.py` |
+| `db_reader.trip_places`, `charge_places`, `has_gps_fix`, `geohash.encode`, `_filter_by_station` | With location permission, stored coordinates, cached addresses and owned places yield labels and station matches. | `test_pr03_transport.py`, `test_pr03_history.py` |
+| `db_reader._split_track_gaps`, `get_similar_trips`, `_learned_wallbox_location`, `_station_clusters` | Owned tracks and charge groups produce gap-separated routes, comparable drives and stations under location permission. | `test_pr03_bounds.py`, `test_pr03_parity.py` |
+| `db_reader.get_charge_power_curve`, `_charge_group_stats`, `_gross_figures`, `_metered_at_home`, `_billed_kwh`, `billed_basis`, `is_manual_charge`, `charges_totals`, `price_coverage` | A checked charge ID and sample window give aligned channels. Checked groups preserve per-piece billing, free and unpriced totals. | `test_pr03_history.py`, `test_pr03_parity.py` |
+| `db_reader.get_setting`, `PRICE_KEYS`, `get_cost_config`, `get_dynamic_price_entity_for`, `get_custom_kwh_entity_for` | Saved settings yield per-type tariffs, bands and HOME sensor references. | `test_pr03_transport.py` |
+
+## PR 04 passive read contracts
+
+All readers run synchronously inside the verified vehicle scope. No browser handlers, provider cache loaders, conversion or detection jobs run. Reproduce with `python -m pytest mcp/tests/test_pr04_statistics.py`.
+
+| Reader | Input and output | Boundary |
+| --- | --- | --- |
+| `db_reader.get_stats_summary`, `get_stats_grouped`, `get_efficiency_vs_temp`, `stats_chart` | Native totals, local months, temperature series and bounded charts via `chart_available` and `chart_params.picked` | Explicit local ID for chart, no integration series. Fuel gated by REEV. |
+| `db_reader._get`, `get_last_charge_end`, `energy_counter_snapshots` | VIN and optional window, latest counters or actual sampled intervals | Read-only connection. Empty and missed samples differ. No ranking or plugin reconstruction. |
+| `db_reader.get_monthly_report`, `display_tz_name`, `get_currency_code` | Local month, totals, coverage, daily figures | Refuse browser month fallback. Driving cloud comparison unavailable. |
+| `db_reader._signal_moments`, `_trip_moments`, `_charge_moments`, `_command_moments` | Bounded events grouped by observation time using `events_live` and `_present_event` | Project before search and paging. Keep sessions and commands separate. |
+| `db_reader.reev_total_consumption`, `reev_fuel_summary`, `_fill_is_capped`, `_local_dt` | REEV totals and stored purchase or detection rows | Query only existing tables with exact vehicle ID. Keep pending detections out of purchase totals. |
+| `maintenance.compute`, `events`, `tyre_seasons`, `db_reader.get_vehicle`, `get_latest_status` | Service intervals, logbook and recorded tyre seasons | Optional `preview_legacy` reads fixed days only when no tyre events exist. Browser conversion stays unchanged. Withhold potentially location-bearing notes unless both scopes are granted. |
 
 ## PR 05 schedules, settings and integration reads
 
