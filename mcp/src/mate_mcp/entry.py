@@ -29,6 +29,9 @@ from .tokens import authenticate_digest
 
 log = logging.getLogger("uvicorn.error")
 _BODY_LIMIT = 128 * 1024
+_CSV_LIMIT = 1_000_000
+# Each CSV byte can occupy up to six bytes in a JSON Unicode escape.
+_IMPORT_BODY_LIMIT = _BODY_LIMIT + 6 * _CSV_LIMIT
 _SESSION_LIMIT = 256
 _SESSION_IDLE = 1800
 _HANDSHAKE_IDLE = 30
@@ -61,15 +64,31 @@ def _once(headers, name):
     return values[0] if values else None
 
 
+def _charge_import(raw):
+    if not isinstance(raw, dict) or raw.get("method") != "tools/call":
+        return False
+    params = raw.get("params")
+    if not isinstance(params, dict) or params.get("name") != "mate_update_charges":
+        return False
+    args = params.get("arguments")
+    if not isinstance(args, dict) or args.get("action") != "import_csv":
+        return False
+    csv = args.get("csv")
+    return isinstance(csv, str) and len(csv.encode("utf-8")) <= _CSV_LIMIT
+
+
 async def _body(scope, receive):
+    limit = _IMPORT_BODY_LIMIT if "edit" in scope["mate_mcp.credential"].principal.scopes else _BODY_LIMIT
     buf = bytearray()
     try:
         with anyio.fail_after(10):
             async for data in Request(scope, receive).stream():
-                if len(buf) + len(data) > _BODY_LIMIT:
+                if len(buf) + len(data) > limit:
                     raise ProtocolError(413)
                 buf.extend(data)
         raw = json.loads(buf, object_pairs_hook=_unique_object, parse_constant=_bad_constant)
+        if len(buf) > _BODY_LIMIT and not _charge_import(raw):
+            raise ProtocolError(413)
         message = types.JSONRPCMessage.model_validate(raw).root
         if isinstance(message, types.JSONRPCRequest):
             # Both raw input and the Pydantic-normalized ID must be in the same
@@ -105,7 +124,7 @@ class ForkApp:
         self.lifespan = Starlette(lifespan=self._lifespan)
         self.server = MateServer(self, list_vehicles)
         self.manager = SDKManager(self.server, max_sessions=_SESSION_LIMIT, session_idle_timeout=_SESSION_IDLE,
-                                  max_request_body_size=_BODY_LIMIT)
+                                  max_request_body_size=_IMPORT_BODY_LIMIT)
         self.sessions = {}
         self.budgets = {}
         self.active = set()
