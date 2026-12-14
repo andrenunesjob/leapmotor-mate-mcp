@@ -277,3 +277,15 @@ def test_all_42_actions_require_edit(wire):
             wire[1](domain, action, scopes=("read",), expect="forbidden")
             count += 1
     assert count == 42
+
+
+def test_csv_rechecks_every_merged_member_before_filling_odometer(wire):
+    db, call = wire
+    csv = 'date,energy_kwh,cost,odometer_km\n2026-07-03 08:00,10,99,777\n'
+    initial = call('charges', 'import_csv', csv=csv, expect='confirmation_required')
+    assert initial['preview']['update_odometer'] == 1
+    db.execute('UPDATE charges SET merged_into_id=1 WHERE id=5')
+    db.commit()
+    call('charges', 'import_csv', csv=csv, confirmation_token=initial['confirmation_token'], expect='not_found')
+    call('charges', 'import_csv', csv=csv, dry_run=True, expect='not_found')
+    assert db.execute('SELECT odometer_km FROM charges WHERE id=1').fetchone()[0] != 777

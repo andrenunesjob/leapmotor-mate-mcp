@@ -50,6 +50,8 @@ def _import(db, vid, text):
     except (csv.Error, ValueError, OverflowError):
         raise ToolError(Error.INVALID_ARGUMENT) from None
     plan = mate.charge_import_plan(db, rows, vid)
+    roots = {match["merged_into_id"] or match["id"] for kind, _, match in plan if kind == "filled"}
+    groups = [records.group(db, "charges", root, vid) for root in sorted(roots)]
     counts = Counter(kind for kind, _, _ in plan)
     preview = {"add": counts["added"], "update_odometer": counts["filled"], "unchanged": counts["unchanged"],
                "rejected": len(errors) + counts["rejected"]}
@@ -58,7 +60,7 @@ def _import(db, vid, text):
         mate.apply_charge_import(db, plan, vid)
         return {"preview": preview}
 
-    return records.Plan(plan, preview, apply)
+    return records.Plan((plan, groups), preview, apply)
 
 
 def _station(action, charge, args):
