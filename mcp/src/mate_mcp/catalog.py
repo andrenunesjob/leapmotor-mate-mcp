@@ -50,7 +50,7 @@ _TOOLS = (
     _tool("get_audit_log", "06", "admin", implemented=True),
     _tool("update_trips", "07", "edit", "metadata merge_preview merge unmerge use_official_energy revert_official_energy calc_elevation lookup_places delete", implemented=True, destructive=True, open_world=True),
     _tool("update_charges", "07", "edit", "metadata add_manual edit_manual fix_times set_type set_cost set_free set_gross_kwh set_solar_kwh set_place relocate relocate_confirm relocate_cancel set_station_name lookup_address merge_preview merge unmerge delete import_csv", implemented=True, destructive=True, open_world=True),
-    _tool("update_fuel", "07", "edit", "add edit delete confirm_detected dismiss_detected auto_note", implemented=True, destructive=True),
+    _tool("update_fuel", "07", "edit", "add edit delete confirm_detected dismiss_detected auto_note", implemented=True, destructive=True, open_world=True),
     _tool("update_maintenance", "07", "edit", "log unlog add_event delete_event add_visit set_tyre_prior_km set_baseline", implemented=True, destructive=True),
     _tool("update_prices", "08", "edit", "set_flat set_mode set_tou_bands set_dynamic_sensor set_custom_kwh_sensor save_charging_place set_home_default set_auto_home", destructive=True, open_world=True),
     _tool("update_wallbox", "08", "edit", "set_connection set_entities set_keywords save_profile load_profile delete_profile test_connection set_enabled", destructive=True, open_world=True),
