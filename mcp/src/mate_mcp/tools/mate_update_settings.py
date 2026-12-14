@@ -12,6 +12,7 @@ import db_reader as mate
 import demo
 import mqtt_check
 import units
+from settings_contracts import ADVANCED_DEFAULTS, ntfy_push
 from mcp import types
 
 from .. import confirm
@@ -165,12 +166,10 @@ async def apply(app, context, tool, arguments, build):
 
 
 def _advanced_fields():
-    from main import _ADVANCED_DEFAULTS
-    return {key: number(low, high) for key, (_, low, high) in _ADVANCED_DEFAULTS.items()}
+    return {key: number(low, high) for key, (_, low, high) in ADVANCED_DEFAULTS.items()}
 
 
 def _actions():
-    from main import _ntfy_push
 
     return {
         "language": action({"language": {"enum": ["en", "it", "fr", "de", "pl", "pt-PT", "nl", "es", "cs", "hr"]}}),
@@ -191,7 +190,7 @@ def _actions():
                                    "map_trips_shown": integer(0, 9999)}),
         "abrp": action(ENABLED, {"token": SECRET}, vehicle=True),
         "ntfy": action({**ENABLED, "topic": text(64), "groups": {"type": "array", "uniqueItems": True,
-                        "items": {"enum": list(_ntfy_push().GROUPS)}}}, {"token": SECRET}),
+                        "items": {"enum": list(ntfy_push().GROUPS)}}}, {"token": SECRET}),
         "ntfy_test": action({}),
         "mqtt": action(ENABLED, {"discovery": BOOL, "tls": BOOL, "tls_insecure": BOOL,
                                   "username": text(256), "password": SECRET, "prefix": text(256)}),
@@ -245,7 +244,6 @@ def _destination(args):
 
 
 def _test(key):
-    from main import _ntfy_push
     if key == "mqtt_test":
         state = saved("mqtt_broker", "mqtt_port", "mqtt_user", "mqtt_pass", "mqtt_tls", "mqtt_tls_insecure")
 
@@ -254,7 +252,7 @@ def _test(key):
                                                crypto.decrypt(state["mqtt_pass"]), state["mqtt_tls"] == "1",
                                                state["mqtt_tls_insecure"] == "1")[0]
     elif key == "ntfy_test":
-        np = _ntfy_push()
+        np = ntfy_push()
         state = saved("ntfy_server", "ntfy_topic", "ntfy_token")
         server = state["ntfy_server"] or np.DEFAULT_SERVER
         if not np.valid_topic(state["ntfy_topic"]) or not np.valid_server(server):
@@ -281,7 +279,7 @@ def _test(key):
 
 def _settings(args, car, principal, vehicles):
     from cloud_import_policy import FROM_KEY, KEY, past_months
-    from main import _ADVANCED_DEFAULTS, _ntfy_push, _save_capacity
+    from main import _save_capacity
 
     key = args["action"]
     data = {k: v for k, v in args.items() if k not in ("action", "target", "vehicle_id")}
@@ -307,7 +305,7 @@ def _settings(args, car, principal, vehicles):
         if data.pop("reset", False):
             if data:
                 raise ToolError(Error.INVALID_ARGUMENT)
-            data = {k: v[0] for k, v in _ADVANCED_DEFAULTS.items()}
+            data = {k: v[0] for k, v in ADVANCED_DEFAULTS.items()}
         if not data:
             raise ToolError(Error.INVALID_ARGUMENT)
     elif key in ("outside_temp", "elevation"):
@@ -324,7 +322,7 @@ def _settings(args, car, principal, vehicles):
         secrets = {"abrp_token_" + car.vin.lower(): data.get("token")}
         data = {"abrp_enabled": data["enabled"]}
     elif key == "ntfy":
-        if (data["enabled"] or data["topic"]) and not _ntfy_push().valid_topic(data["topic"]):
+        if (data["enabled"] or data["topic"]) and not ntfy_push().valid_topic(data["topic"]):
             raise ToolError(Error.INVALID_ARGUMENT)
         secrets = {"ntfy_token": data.get("token")}
         data = {"ntfy_enabled": data["enabled"], "ntfy_topic": data["topic"],

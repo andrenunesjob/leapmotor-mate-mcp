@@ -338,3 +338,24 @@ def test_every_action_checks_scope_and_target(config):
         assert config.call(name, op.action, scopes=scope, car=wrong_car) == {"code": "invalid_argument"}
     with config.app.store.connect() as db:
         assert db.execute("SELECT COUNT(*) FROM audit").fetchone()[0] == 0
+
+
+def test_settings_discovery_does_not_install_demo_providers(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    paths = os.pathsep.join(str(root / p) for p in ("tests", "web", "poller", "mcp/src"))
+    env = {"MATE_DEMO": "1", "DB_PATH": str(tmp_path / "demo.db"), "PYTHONPATH": paths}
+    subprocess.run([sys.executable, "-c", """
+import no_internet
+import mate_api
+import sys
+import ha_client
+before = ha_client.get_live
+from mate_mcp.tools import mate_update_settings
+assert "main" not in sys.modules
+assert ha_client.get_live is before
+"""], cwd=tmp_path, env=env, check=True)

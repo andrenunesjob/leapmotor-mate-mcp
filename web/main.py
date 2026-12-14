@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import threading
+from settings_contracts import ADVANCED_DEFAULTS as _ADVANCED_DEFAULTS, ntfy_push as _ntfy_push
 import time
 from pathlib import Path
 from typing import Annotated
@@ -4860,20 +4861,6 @@ async def save_abrp(request: Request):
     return HTMLResponse(f'<span style="color:#22c55e;font-size:13px">{t("abrp_saved")}</span>')
 
 
-def _ntfy_push():
-    """poller/ntfy_push.py, the one sender of both processes (D#515). On the path only for the
-    length of the import, like `schema` above: web/ and poller/ share module names."""
-    if "ntfy_push" in sys.modules:
-        return sys.modules["ntfy_push"]
-    _poller = str(Path(__file__).resolve().parent.parent / "poller")
-    sys.path.insert(0, _poller)
-    try:
-        import ntfy_push
-    finally:
-        sys.path.remove(_poller)
-    return ntfy_push
-
-
 def _ntfy_refusal(text: str) -> HTMLResponse:
     from html import escape as _esc
     return HTMLResponse(f'<span style="color:#ef4444;font-size:13px">✗ {_esc(text)}</span>', status_code=400)
@@ -6122,18 +6109,6 @@ async def charge_detect_settings(request: Request):
         return HTMLResponse('<span style="color:#ef4444">Invalid value</span>', status_code=400)
     db_reader.set_setting("charge_detect_min_a", str(amps))
     return HTMLResponse(f'<span style="color:#22c55e">✓ {amps:g} A</span>')
-
-
-# Defaults + safe ranges for the Advanced tunables. The reconstruction floor is
-# clamped to >=1.0 on purpose: below that, normal SoC sensor noise / BMS recalibration
-# while parked would invent phantom charges.
-_ADVANCED_DEFAULTS = {
-    "charge_reconstruct_min_pct": (2.0, 1.0, 10.0),
-    "vampire_min_drop_pct":       (0.2, 0.1, 2.0),
-    "vampire_min_hours":          (1.0, 1.0, 12.0),
-    "charge_dc_min_kw":           (11.0, 11.0, 32.0),
-    "soh_temp_min_c":             (15.0, 0.0, 25.0),
-}
 
 
 @app.post("/api/settings/advanced", response_class=HTMLResponse)
