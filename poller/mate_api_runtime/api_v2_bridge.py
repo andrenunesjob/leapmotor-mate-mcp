@@ -32,7 +32,8 @@ from leapmotor_cloud.transport import UrllibTransport, Request, validate_url
 from leapmotor_cloud.cloud import ALLOWED_HOSTS, GLOBAL_ORIGIN, CENTER_ORIGIN, _unique_object, _invalid_constant
 from leapmotor_cloud.signing import sign_authenticated
 from leapmotor_cloud.session import session_device_id
-from leapmotor_cloud.b10_commands import interpret
+from leapmotor_cloud.b10_commands import CommandReceipt, interpret
+from contextvars import ContextVar
 from command_contracts import COMMAND_RULES, APPOINTMENT_PATH, prepare, charge
 from session_material import certificate_usable as _certificate_usable_uncached
 
@@ -58,6 +59,13 @@ def certificate_usable(cert_path, key_path, **kwargs):
         _certificate_answer_cache.clear()        # one account, one pair: never a growing map
         _certificate_answer_cache[key] = _certificate_usable_uncached(cert_path, key_path)
     return _certificate_answer_cache[key]
+
+command_guard = ContextVar("command_guard", default=None)
+
+
+class CommandBlocked(LeapmotorApiError):
+    """The native contract prevented a submission."""
+
 
 DB = os.environ.get('DB_PATH', '/data/leapmotor_mate.db')
 SESSION_KEY = 'api_v2_shared_session'
@@ -747,15 +755,18 @@ class NewAPIClient(MateClientCompatibility):
             cmd_id=str(cmd_id)
             vehicle=next((v for v in self.get_vehicle_list() if v.vin==vin),None)
             if vehicle is None:
-                raise LeapmotorApiError('Command vehicle is not in the authenticated binding')
+                raise CommandBlocked('Command vehicle is not in the authenticated binding')
             # No model check: appremotectl v3 is one path for the whole range. What the car may
             # do is the data its own cloud entry publishes, checked by prepare() below, and the
             # cloud refuses what the car has not got (result 40) without it moving.
             if not isinstance(cmd_content,str) or len(cmd_content)>32768:
                 raise LeapmotorApiError('Invalid command payload size')
-            state=prepare(cmd_id,json.loads(cmd_content,object_pairs_hook=_unique_object,
-                                           parse_constant=_invalid_constant),vehicle,
-                          timezone_name=os.environ.get('TZ'))
+            try:
+                state=prepare(cmd_id,json.loads(cmd_content,object_pairs_hook=_unique_object,
+                                               parse_constant=_invalid_constant),vehicle,
+                              timezone_name=os.environ.get('TZ'))
+            except LeapmotorApiError as exc:
+                raise CommandBlocked(str(exc)) from None
             data=self._get_vehicle_raw_status(vehicle)['data']
             signals=data.get('signal')
             if signals is None:
@@ -799,22 +810,29 @@ class NewAPIClient(MateClientCompatibility):
                     state_max_age=timedelta(seconds=60),allow_stale_parked=False)
                 if parked.state is Availability.AVAILABLE:decision=parked
             if not configuration_only and decision.state is not Availability.AVAILABLE:
-                raise LeapmotorApiError('Command not sent: '+decision.reason)
+                raise CommandBlocked('Command not sent: '+decision.reason)
             if not self.operation_password:raise LeapmotorApiError('Vehicle PIN is missing')
             self.login()
             encrypted=encrypt_operate_password(self.operation_password,self.token)
             route=self.route(vin)
+            guard=command_guard.get()
+            if guard:
+                guard(self,vin)
             self._wire(route['appCenter'],VERIFY_PATH,dict(vin=vin,operatePassword=encrypted),form=True)
             appointment=cmd_id in ('171','361')
             # What was sent and what the cloud said, one line per command: until 4.9.2 neither was
             # logged, and a bundle could not show what a schedule save had sent (#395).
             sent=json.dumps(_loggable(state),separators=(',',':'),ensure_ascii=False)
+            if guard:
+                guard(self,vin)
             try:
                 envelope,response=self._wire(route['appCenter'] if appointment else route['appRegion'],
                     APPOINTMENT_PATH if appointment else CONTROL_PATH,
                     dict(carvin=vin,cmdid=cmd_id,state=json.dumps(state,separators=(',',':')),oppwd=encrypted),form=True)
             except Exception as error:
                 codes=getattr(error,'api_codes',None)
+                if codes and type(codes[0]) is int and codes[0] != 0:
+                    self.last_new_command_receipt=CommandReceipt('rejected',api_code=codes[0])
                 log.warning('Command %s (%s) sent: %s → %s; not retried',action_label,cmd_id,sent,
                             f'refused by the cloud (code {codes[0]})' if codes else
                             f'no readable answer ({type(error).__name__})')

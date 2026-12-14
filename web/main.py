@@ -7097,7 +7097,7 @@ def _command_confirmed(expected: dict, signals: dict) -> bool:
 
 
 def _post_command_refresh(expected: dict, epoch: int, delay: int = 3, deadline_s: int = 30,
-                          vin: str | None = None, log_id: int | None = None):
+                          vin: str | None = None, log_id: int | None = None, account=None):
     """Verify a command against the car, polling until it confirms or we give up.
 
     The Leapmotor cloud often hasn't ingested the new state a few seconds after a
@@ -7123,13 +7123,18 @@ def _post_command_refresh(expected: dict, epoch: int, delay: int = 3, deadline_s
     while True:
         if _command_epoch != epoch:          # a newer command owns the state now
             return
-        signals = command_client.get_fresh_signals(vin)
+        if account and db_reader.get_account_user() != account[0]:
+            return
+        signals = command_client.get_fresh_signals(vin, **({"account": account} if account else {}))
+        if _command_epoch != epoch or (account and db_reader.get_account_user() != account[0]):
+            return
+        binding = {"vin": vin} if account else {}
         readable = bool(signals) and checkable and _carries(expected, signals)
         carried = carried or readable
         if signals and _command_confirmed(expected, signals):
             db_reader.save_fresh_signals(signals, vin)     # truth matches the expectation
             if readable:
-                db_reader.settle_command(log_id, "car_state_confirmed", int((time.time() - start) * 1000))
+                db_reader.settle_command(log_id, "car_state_confirmed", int((time.time() - start) * 1000), **binding)
             return
         if time.time() - start >= deadline_s:
             # Gave up waiting: show reality rather than a stuck optimistic overlay.
@@ -7138,7 +7143,7 @@ def _post_command_refresh(expected: dict, epoch: int, delay: int = 3, deadline_s
                 if signals:
                     db_reader.save_fresh_signals(signals, vin)
                 if carried:
-                    db_reader.settle_command(log_id, "car_state_not_seen", int((time.time() - start) * 1000))
+                    db_reader.settle_command(log_id, "car_state_not_seen", int((time.time() - start) * 1000), **binding)
             return
         db_reader.extend_optimistic_status()  # keep the overlay alive across the wait
         time.sleep(4)
@@ -7167,6 +7172,46 @@ def _blocked_while_driving(name: str, status: dict, t) -> "str | None":
 
 _CMD_COOLDOWN_S = 10     # match the HA integration's remote-action cooldown
 _last_command_at = 0.0
+_command_timer_lock = threading.Lock()
+
+
+def reserve_command():
+    """Reserve Mate's process-wide cooldown and verification epoch together."""
+    global _last_command_at, _command_epoch
+    with _command_timer_lock:
+        now = time.time()
+        remaining = _CMD_COOLDOWN_S - (now - _last_command_at)
+        if remaining > 0:
+            return int(remaining) + 1, None
+        _last_command_at = now
+        _command_epoch += 1
+        return 0, _command_epoch
+
+
+def command_supported(vehicle, name):
+    return capability_profile.command_shown(
+        vehicle.get("vin", ""), name, abilities=capability_profile.parse_abilities(vehicle.get("abilities")),
+        car_type=vehicle.get("car_type", ""))
+
+
+def send_to_vehicle(vehicle, fn, *, guard=None):
+    with db_reader.vehicle_scope(vehicle.get("id")):
+        return command_client.dispatch(vehicle.get("vin"), fn, guard=guard, car_type=vehicle.get("car_type"))
+
+
+def _verify_vehicle(vehicle, expected, epoch, log_id, accepted_only, account):
+    with db_reader.vehicle_scope(vehicle.get("id")):
+        _post_command_refresh(expected, epoch, 2, vin=vehicle.get("vin"), account=account,
+                              **({"log_id": log_id, "deadline_s": 60} if accepted_only else {}))
+
+
+def remember_command_refusal(name, refusal, account=None):
+    if refusal and (not account or db_reader.get_account_user() == account[0]):
+        import ui_command_access
+        refused_vin, code = refusal
+        ui_command_access.remember_refusal(
+            refused_vin, ui_command_access.account_username(db_reader.get_setting),
+            name, code, get_setting=db_reader.get_setting, set_setting=db_reader.set_setting)
 
 
 def _wants_json(request: Request) -> bool:
@@ -7198,10 +7243,7 @@ async def run_command(name: str, request: Request, background_tasks: BackgroundT
     # instead of bouncing a no-op off the car. Every command looks the vehicle up: the cloud's own
     # per-vehicle data decides what is shown and what is sent. None abilities → allowed.
     _veh, _ = db_reader.get_vehicle()
-    if not capability_profile.command_shown(
-            (_veh or {}).get("vin", ""), name,
-            abilities=capability_profile.parse_abilities((_veh or {}).get("abilities")),
-            car_type=(_veh or {}).get("car_type", "")):
+    if not command_supported(_veh or {}, name):
         _msg = {"it": "Non supportato su questo modello", "fr": "Non pris en charge sur ce modèle",
                 "de": "Von diesem Modell nicht unterstützt"}.get(
                     db_reader.get_language(), "Not supported on this model")
@@ -7213,19 +7255,17 @@ async def run_command(name: str, request: Request, background_tasks: BackgroundT
     # intercept the press and show the same notice the official app does, instead of
     # bouncing it off the car. data-warn tells the Commands page to leave the message
     # up (no grid refetch).
-    warn = _blocked_while_driving(name, db_reader.get_latest_status() or {},
-                                  i18n.get_t(db_reader.get_language()))
+    with db_reader.vehicle_scope((_veh or {}).get("id")):
+        warn = _blocked_while_driving(name, db_reader.get_latest_status() or {},
+                                      i18n.get_t(db_reader.get_language()))
     if warn:
         return _cmd_response(request, payload={"ok": False, "error": warn, "blocked": True},
                              html=f'<span data-warn="1" style="color:#fbbf24">⚠️ {warn}</span>')
 
     # Remote-action cooldown (like the HA integration's 10s): don't fire commands too
     # close together — the previous one may still be completing on the car.
-    global _last_command_at
-    import time
-    remaining = _CMD_COOLDOWN_S - (time.time() - _last_command_at)
-    if remaining > 0:
-        wait = int(remaining) + 1
+    wait, epoch = reserve_command()
+    if wait:
         # Say explicitly the command did NOT go through. A bare "Wait Ns" reads as "it's queued, it'll
         # fire in Ns" — the opposite of what happened (the cooldown blocked it; the previous command may
         # still be completing on the car). "Not sent — retry in Ns" makes the rejection unambiguous.
@@ -7238,13 +7278,10 @@ async def run_command(name: str, request: Request, background_tasks: BackgroundT
         return _cmd_response(request,
                              payload={"ok": False, "error": msg, "cooldown": True, "retry_in": wait},
                              html=f'<span data-warn="1" data-cooldown="1" style="color:#fbbf24">⏳ {msg}</span>')
-    _last_command_at = time.time()
     # Boost the poller so the car's REAL state is re-polled within a few seconds (not up to 30s).
     # We no longer fake an optimistic state, so the UI must catch up to reality quickly.
-    db_reader.boost_selected_car(60)
-    global _command_epoch
-    _command_epoch += 1
-    epoch = _command_epoch
+    with db_reader.vehicle_scope((_veh or {}).get("id")):
+        db_reader.boost_selected_car(60)
 
     # Climate: decide direction from the real state. The master A/C tile that's on →
     # ac_off (ac_switch operate=off — real full-off, drives 1938→0, B10-confirmed);
@@ -7254,13 +7291,15 @@ async def run_command(name: str, request: Request, background_tasks: BackgroundT
     expected = dict(overrides)                  # what the post-command check waits for
     field = _CLIMATE_TILES.get(name)
     if field:
-        cur = db_reader.get_latest_status() or {}
+        with db_reader.vehicle_scope((_veh or {}).get("id")):
+            cur = db_reader.get_latest_status() or {}
         if name == "ac_on" and (_veh or {}).get("car_type", "").upper() == "T03":
             # #510: the T03 has no AUTO (it ignores operate=auto, #67). Its tile is one switch, as in the
             # official app: on in any mode → full off; off → the last mode Mate read while it was on.
             turning_off = bool(cur.get("climate_on"))
             if not turning_off:
-                fn = _COMMANDS[_T03_SWITCH_ON.get(db_reader.last_climate_mode(), "quick_cool")]
+                with db_reader.vehicle_scope(_veh.get("id")):
+                    fn = _COMMANDS[_T03_SWITCH_ON.get(db_reader.last_climate_mode(), "quick_cool")]
         elif name == "ac_on":
             # "A/C AUTO" counts as ON only when the car is REALLY in AUTO (mode 0). From OFF or from a
             # manual mode (cool/heat/vent), pressing it ENGAGES auto (ac_on) — it must not "turn off".
@@ -7292,7 +7331,7 @@ async def run_command(name: str, request: Request, background_tasks: BackgroundT
                              html='<span data-ok="1" style="color:#22c55e">✓ Done</span>')
 
     import asyncio
-    ok, msg = await asyncio.get_event_loop().run_in_executor(None, fn)
+    ok, msg, call = await asyncio.get_event_loop().run_in_executor(None, send_to_vehicle, _veh or {}, fn)
     if ok:
         # No optimistic overlay: the UI shows ONLY the real signal state, never a faked "done" before the
         # car actually reports it (avoids "Mate says closed, the car is open"). The post-command verify
@@ -7302,14 +7341,10 @@ async def run_command(name: str, request: Request, background_tasks: BackgroundT
         # Climate commands take several seconds to reflect in signals → show the
         # spinner and refresh from real signals after a delay (like slow commands).
         slow = name in _SLOW_COMMANDS or field is not None
-        refresh_delay = 2
-        # A command the cloud only accepted is settled by the car's state: its row and a minute's
-        # wait, as the climate state of a T03 came back 6–25 s after the command (D#511).
-        accepted_only = "cloud accepted" in msg.lower()
-        background_tasks.add_task(_post_command_refresh, expected, epoch, refresh_delay,
-                                  vin=(_veh or {}).get("vin"),
-                                  **({"log_id": command_client.last_command_log_id(), "deadline_s": 60}
-                                     if accepted_only else {}))
+        accepted_only = (call.receipt.outcome in ("accepted", "accepted_untracked") if call.action
+                         else "cloud accepted" in msg.lower())
+        log_id = call.log_id if call.action else command_client.last_command_log_id()
+        background_tasks.add_task(_verify_vehicle, _veh or {}, expected, epoch, log_id, accepted_only, call.account)
         if accepted_only:
             from html import escape
             message = i18n.get_t(db_reader.get_language())("command_accepted_unconfirmed")
@@ -7323,13 +7358,7 @@ async def run_command(name: str, request: Request, background_tasks: BackgroundT
                              html='<span data-ok="1" style="color:#22c55e">✓ Done</span>')
     # The cloud is the authority on what a model has. A refusal with code 40 means this car
     # has not got this command, so stop offering it — the button would fail every time.
-    refusal = command_client.last_cloud_refusal()
-    if refusal:
-        import ui_command_access
-        refused_vin, code = refusal
-        ui_command_access.remember_refusal(
-            refused_vin, ui_command_access.account_username(db_reader.get_setting),
-            name, code, get_setting=db_reader.get_setting, set_setting=db_reader.set_setting)
+    remember_command_refusal(name, call.refusal if call.action else command_client.last_cloud_refusal(), call.account)
     return _cmd_response(request, payload={"ok": False, "error": msg},
                          html=_cmd_error_html(msg))
 

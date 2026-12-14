@@ -76,8 +76,34 @@ class Preview:
         return payload
 
 
+@dataclass(frozen=True)
+class CommandResult:
+    command_id: str
+    vehicle_id: str
+    operation: str
+    outcome: Outcome
+    reason: str | None = None
+    retry_in: int | None = None
+    code: int | None = None
+    mate_log_id: int | None = None
+    demo: bool = False
+
+    def payload(self):
+        data = dict(command_id=self.command_id, vehicle_id=self.vehicle_id,
+                    operation=self.operation, outcome=self.outcome.value)
+        if self.reason in ('driving', 'cooldown', 'contract', 'no_pin'):
+            data['reason'] = self.reason
+        for key in ('retry_in', 'code', 'mate_log_id'):
+            value = getattr(self, key)
+            if type(value) is int:
+                data[key] = value
+        if self.demo:
+            data['demo'] = True
+        return data
+
+
 Resolver = Callable[[Principal], Preview]
-Executor = Callable[[Preview], Callable[[], Outcome]]
+Executor = Callable[[Preview], Callable[[], Outcome | CommandResult]]
 
 
 class RuleGenerations:
@@ -217,13 +243,13 @@ class _Call:
         require_scope(config, principal.scopes, op.scope)
         return config, principal, config.confirm.get(self.operation, op.confirmation)
 
-    def event(self, db, kind, outcome):
+    def event(self, db, kind, outcome, log_id=None):
         audit.audit_operation(self.app.store, self.principal, self.operation, outcome,
-                              target=self.target, db=db, event=kind)
+                              target=self.target, db=db, event=kind, mate_log_id=log_id)
 
-    def record(self, kind, outcome):
+    def record(self, kind, outcome, log_id=None):
         with _writer(self.app.store) as db:
-            self.event(db, kind, outcome)
+            self.event(db, kind, outcome, log_id)
 
     def current(self, config, principal, deadline):
         preview = self.resolve(principal)
@@ -357,6 +383,7 @@ class _Call:
             return approval, conflict
 
     def dispatch(self, approval):
+        command = None
         if not _LOCK.acquire(timeout=2):
             if approval and approval.effect:
                 self.record('no_start', Error.NOT_READY)
@@ -381,6 +408,11 @@ class _Call:
                 except NoWrite as error:
                     self.record('no_start', Error(error.details['code']))
                     return error.details
+                if isinstance(outcome, CommandResult):
+                    if outcome.operation != self.operation or outcome.vehicle_id != self.target:
+                        raise ValueError('command target changed')
+                    command = outcome
+                    outcome = command.outcome
                 if not isinstance(outcome, Outcome):
                     outcome = Outcome.UNKNOWN
             except Exception as exc:
@@ -391,9 +423,14 @@ class _Call:
                     raise
                 outcome = Outcome.UNKNOWN
             try:
-                self.record('operation', outcome)
+                self.record('operation', outcome, command.mate_log_id if command else None)
             except Exception:
                 outcome = Outcome.UNKNOWN
+            if command is not None:
+                if outcome != command.outcome:
+                    return {'outcome': 'unknown', 'command_id': command.command_id, 'vehicle_id': self.target,
+                            'operation': self.operation}
+                return command.payload()
             return {'outcome': outcome.value}
         finally:
             _LOCK.release()
@@ -422,5 +459,5 @@ async def run(app, context, operation: str, target: str, normalized: dict, resol
     except Exception:
         payload = {'code': Error.INTEGRATION_UNAVAILABLE.value}
     text = json.dumps({k: v for k, v in payload.items() if k != 'confirmation_token'})
-    return types.CallToolResult(isError='code' in payload, structuredContent=payload,
+    return types.CallToolResult(isError='code' in payload and 'outcome' not in payload, structuredContent=payload,
                                 content=[types.TextContent(type='text', text=text)])
