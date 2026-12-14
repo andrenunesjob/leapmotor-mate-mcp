@@ -161,3 +161,36 @@ def test_audit_and_auth_borrow_transaction(tmp_path):
     assert authenticate_digest(store, digest) is not None
     with store.connect() as db:
         assert not db.execute("SELECT 1 FROM audit").fetchone()
+
+
+@pytest.fixture
+def lifecycle(monkeypatch):
+    events = []
+
+    async def invoke_async(app, context, principal, arguments):
+        exchange = context.request.scope["mate_mcp.exchange"]
+        events.append("entered")
+        exchange.after_response = lambda: events.append("delivered")
+        if arguments.get("fail"):
+            return server.result({"code": "conflict"}, error=True)
+        return server.result({"outcome": "done"})
+
+    module = install(monkeypatch, "mate_send_command", invoke_async=invoke_async)
+    module.UNAVAILABLE_ACTIONS = {"sentry_off"}
+    return events
+
+
+def test_known_unavailable_actions_and_successful_delivery(lifecycle, transport):
+    client, config, _, secret, _, store = transport
+    config.write_text('enabled=true\ncontrol_enabled=true\nallowed_hosts=["mate.test"]\n')
+    name = "mate_send_command"
+    read = _handshake(client, secret)
+    control = _handshake(client, create_token(store, "fixture", {"control"})[1])
+    assert call(client, read, name, action="sentry_off")["structuredContent"] == {"code": "forbidden"}
+    assert call(client, control, name, action="sentry_off")["structuredContent"] == {"code": "unsupported_capability"}
+    assert call(client, control, name, action="unknown")["structuredContent"] == {"code": "invalid_argument"}
+    assert lifecycle == []
+    assert call(client, control, name, action="lock", fail=True)["isError"]
+    assert lifecycle == ["entered"]
+    assert call(client, control, name, action="lock")["structuredContent"] == {"outcome": "done"}
+    assert lifecycle == ["entered", "entered", "delivered"]

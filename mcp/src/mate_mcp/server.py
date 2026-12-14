@@ -52,6 +52,10 @@ class Adapter:
             raise ValueError(f"Missing or mismatched definition for {tool.name}")
         self.inputs = jsonschema.Draft202012Validator(self.definition.inputSchema)
         self.outputs = jsonschema.Draft202012Validator(self.definition.outputSchema)
+        self.tool = tool
+        self.unavailable_actions = frozenset(getattr(module, "UNAVAILABLE_ACTIONS", ()))
+        if self.unavailable_actions.intersection(tool.actions):
+            raise ValueError(f"Conflicting actions for {tool.name}")
         self.available = getattr(module, "available", None)
         self.invoke = list_vehicles if module is mate_list_vehicles else getattr(module, "invoke", None)
         self.invoke_async = getattr(module, "invoke_async", None)
@@ -74,6 +78,9 @@ class Adapter:
             raise ToolError(Error.INVALID_ARGUMENT)
         operation = self.operations.get(selectors[0] if selectors else None)
         if operation is None:
+            if arguments.get("action") in self.unavailable_actions:
+                require_scope(config, principal.scopes, self.tool.scope)
+                raise ToolError(Error.UNSUPPORTED_CAPABILITY)
             raise ToolError(Error.INVALID_ARGUMENT)
         key, op = operation
         require_scope(config, principal.scopes, op.scope)
