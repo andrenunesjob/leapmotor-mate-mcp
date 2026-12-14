@@ -1481,9 +1481,10 @@ async def set_trip_note(request: Request, trip_id: int):
     cls = (form.get("classification") or "").strip().lower()
     if cls and cls not in db_reader.TRIP_CLASSES:
         return HTMLResponse(f'<span style="color:#ef4444">✗ {t("trip_class_bad")}</span>', status_code=400)
-    db_reader.save_trip_note(trip_id, note, drive_mode=drive_mode, one_pedal=one_pedal,
-                             classification=cls or None, purpose=form.get("purpose") or "",
-                             business_partner=form.get("business_partner") or "")
+    patch = dict(note=note, drive_mode=drive_mode, one_pedal=one_pedal, classification=cls or None,
+                 purpose=form.get("purpose"), business_partner=form.get("business_partner"))
+    if not db_reader.patch_trip_metadata(trip_id, {k: v for k, v in patch.items() if k in form}):
+        return HTMLResponse("", status_code=404)
     return HTMLResponse("✓ " + t("note_saved"))
 
 
@@ -4637,11 +4638,14 @@ async def charges_import_api(request: Request):
     # #237 — a line that matches a session already here FILLS IT IN (the odometer) instead of adding
     # a second copy. Re-importing used to double the archive in silence; it now says which lines were
     # new and which were completed, because "152 imported" reads identically in both worlds.
-    added = filled = 0
-    for r in rows:
-        outcome = db_reader.import_charge_row(r)
-        added += outcome == "added"
-        filled += outcome == "filled"
+    with db_reader.record_transaction() as db:
+        vehicle_id = db_reader._selected_or_first(db)
+        with db_reader.vehicle_scope(vehicle_id):
+            plan = db_reader.charge_import_plan(db, rows, vehicle_id)
+            db_reader.apply_charge_import(db, plan, vehicle_id)
+    added = sum(kind == "added" for kind, _, _ in plan)
+    filled = sum(kind == "filled" for kind, _, _ in plan)
+    errors.extend("Ambiguous charge" for kind, _, _ in plan if kind == "rejected")
     parts = []
     if added:
         parts.append(f'<span style="color:#22c55e">✓ {_esc(t("import_done").format(n=added))}</span>')
