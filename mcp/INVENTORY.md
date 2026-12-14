@@ -150,20 +150,20 @@ Identifiers in the second column are the exact `web/main.py` handler names; look
 | GET `/api/wallbox/entities` | `wallbox_entities` | `get_wallbox.entities` / I | Typed sensor candidates from configured HA. | 05 `test_pr05_*` |
 | GET `/api/settings/wallbox-profiles` | `wallbox_profiles_list` | `get_wallbox.profiles` / I | Returns profile metadata, never unmasked URLs/credentials beyond approved projection. | 05 `test_wallbox_profiles.py` |
 | POST `/api/wallbox/max-current` | `wallbox_set_max_current` | `set_wallbox_current` / I | HA service write for configured entity and its limits. | 11 `test_pr11_*` |
-| POST `/api/settings/wallbox` | `save_wallbox` | `update_wallbox.set_enabled` / I | Enables/disables native feature, not HA connectivity. | 08 `test_pr08_*` |
+| POST `/api/settings/wallbox` | `save_wallbox` | `update_wallbox.set_enabled` / I | Enables/disables native feature, not HA connectivity. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/ha` | `save_ha` | `update_wallbox.set_connection` / I | Destination may reuse stored credential; admin and confirmation. | 08 `test_the_home_assistant_token_goes_only_over_a_verified_connection.py` |
-| GET `/api/wallbox/test` | `wallbox_test` | `update_wallbox.test_connection` / I | Actively contacts configured HA endpoint; do not treat as pure rendering. | 08 `test_pr08_*` |
+| GET `/api/wallbox/test` | `wallbox_test` | `update_wallbox.test_connection` / I | Actively contacts configured HA endpoint; do not treat as pure rendering. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/wallbox-entities` | `save_wallbox_entities` | `update_wallbox.set_entities` / I | Persists validated entity mapping. | 08 `test_wallbox_profiles.py` |
-| POST `/api/settings/wallbox-keywords` | `save_wallbox_keywords` | `update_wallbox.set_keywords` / I | Updates keywords used by discovery. | 08 `test_pr08_*` |
+| POST `/api/settings/wallbox-keywords` | `save_wallbox_keywords` | `update_wallbox.set_keywords` / I | Updates keywords used by discovery. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/wallbox-profiles/save` | `wallbox_profile_save` | `update_wallbox.save_profile` / I | Stores current configuration; never reads back plaintext. | 08 `test_wallbox_profiles.py` |
 | POST `/api/settings/wallbox-profiles/{profile_id}/load` | `wallbox_profile_load` | `update_wallbox.load_profile` / I | Replaces HA destination/credential as a tuple; admin and confirmation. | 08 `test_wallbox_profiles.py` |
 | POST `/api/settings/wallbox-profiles/{profile_id}/delete` | `wallbox_profile_delete` | `update_wallbox.delete_profile` / I | Deletes named backup profile with confirmation. | 08 `test_wallbox_profiles.py` |
-| POST `/api/settings/charging-places` | `save_charging_place` | `update_prices.save_charging_place` / I + `location` | Writes named place and pricing policy. | 08 `test_pr08_*` |
-| POST `/api/settings/home-charges-default` | `save_home_charges_default` | `update_prices.set_home_default` / I | May price pending owned Home charges under native cascade. | 08 `test_pr08_*` |
-| POST `/api/settings/wallbox-auto-home` | `save_wallbox_auto_home` | `update_prices.set_auto_home` / I | May price pending wallbox-measured charges immediately. | 08 `test_pr08_*` |
-| POST `/api/settings/prices` | `save_prices` | `update_prices.set_flat` / I | Writes flat tariffs; does not reprice arbitrarily. | 08 `test_pr08_*` |
+| POST `/api/settings/charging-places` | `save_charging_place` | `update_prices.save_charging_place` / V + `location` | Writes named place and pricing policy. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/home-charges-default` | `save_home_charges_default` | `update_prices.set_home_default` / I | May price pending owned Home charges under native cascade. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/wallbox-auto-home` | `save_wallbox_auto_home` | `update_prices.set_auto_home` / I | May price pending wallbox-measured charges immediately. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/prices` | `save_prices` | `update_prices.set_flat` / I | Writes flat tariffs; does not reprice arbitrarily. | 08 `test_pr08_configuration.py` |
 | POST `/api/costs/mode` | `save_cost_mode` | `update_prices.set_mode` / I | Selects effective tariff mode. | 08 `test_dynamic_price_cost.py` |
-| POST `/api/costs/tou` | `save_cost_tou` | `update_prices.set_tou_bands` / I | Writes time-of-use bands with native validation. | 08 `test_pr08_*` |
+| POST `/api/costs/tou` | `save_cost_tou` | `update_prices.set_tou_bands` / I | Writes time-of-use bands with native validation. | 08 `test_pr08_configuration.py` |
 | GET `/api/costs/dynamic-entities`, `/api/costs/custom-kwh-entities` | `dynamic_price_entities`, `custom_kwh_entities` | `get_prices.config` / I for saved references, `get_wallbox.entities` / I for live choices | 03 reads configured HOME sensor IDs offline. 05 uses `ha_client.list_price_entities` and the energy filter in `ha_client.entities_for_role` for the two live pickers. | 03 `test_pr03_transport.py`, 05 `test_pr05_*` |
 | POST `/api/costs/dynamic` | `save_cost_dynamic` | `update_prices.set_dynamic_sensor` / I | Sets HA price sensor. | 08 `test_dynamic_price_cost.py` |
 | POST `/api/costs/custom-kwh` | `save_cost_custom_kwh` | `update_prices.set_custom_kwh_sensor` / I | Sets meter for billed energy. | 08 `test_billed_energy.py` |
@@ -171,30 +171,30 @@ Identifiers in the second column are the exact `web/main.py` handler names; look
 | GET `/api/settings/abrp/status` | `abrp_status` | `get_settings.integrations` ABRP / V | Reports per-car telemetry status without token. | 05 `test_integrations_are_per_car.py` |
 | GET `/api/settings/ntfy/status` | `ntfy_status` | `get_settings.integrations` ntfy / I | Reports notifications status without password. | 05 `test_pr05_*` |
 | GET `/api/settings/mqtt/status` | `mqtt_status` | `get_settings.integrations` MQTT / I | Reports broker/bridge status, no secrets. | 05 `test_pr05_*` |
-| POST `/api/settings/language` | `set_language` | `update_settings.language` / I | Writes supported locale. | 08 `test_pr08_*` |
-| POST `/api/settings/currency` | `set_currency` | `update_settings.currency` / I | Changes unit label/format, not historical costs. | 08 `test_pr08_*` |
-| POST `/api/settings/units` | `set_units` | `update_settings.units` / I | Writes presentation units, not stored readings. | 08 `test_pr08_*` |
-| POST `/api/settings/timezone` | `set_timezone` | `update_settings.timezone` / I | Changes calendar interpretation using valid zone. | 08 `test_pr08_*` |
+| POST `/api/settings/language` | `set_language` | `update_settings.language` / I | Writes supported locale. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/currency` | `set_currency` | `update_settings.currency` / I | Changes unit label/format, not historical costs. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/units` | `set_units` | `update_settings.units` / I | Writes presentation units, not stored readings. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/timezone` | `set_timezone` | `update_settings.timezone` / I | Changes calendar interpretation using valid zone. | 08 `test_pr08_configuration.py` |
 | POST `/api/poll-settings` | `poll_settings` | `update_settings.poll_cadence` / I | Native startup configuration applied live by poller, with cadence bounds. | 08 `test_poll_cadence.py` |
-| POST `/api/settings/trip-defaults` | `save_trip_defaults` | `update_settings.trip_defaults` / I | Persists defaults for trip metadata. | 08 `test_pr08_*` |
-| POST `/api/settings/outside-temp` | `save_outside_temp` | `update_settings.outside_temp` / I | Enables/configures native per-car temperature sampling. | 08 `test_pr08_*` |
+| POST `/api/settings/trip-defaults` | `save_trip_defaults` | `update_settings.trip_defaults` / I | Persists defaults for trip metadata. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/outside-temp` | `save_outside_temp` | `update_settings.outside_temp` / I | Enables/configures native per-car temperature sampling. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/elevation` | `save_elevation` | `update_settings.elevation` / I | Changes enrichment gate. | 08 `test_elevation_enrich.py` |
-| POST `/api/settings/cloud-import` | `save_cloud_import` | `update_settings.cloud_import` / I | Writes policy/year-month; history worker owns import. Confirmation required. | 08 `test_pr08_*` |
-| POST `/api/settings/charge-detect` | `charge_detect_settings` | `update_settings.charge_detect` / I | Writes detection/reconstruction thresholds. | 08 `test_pr08_*` |
+| POST `/api/settings/cloud-import` | `save_cloud_import` | `update_settings.cloud_import` / I | Writes policy/year-month; history worker owns import. Confirmation required. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/charge-detect` | `charge_detect_settings` | `update_settings.charge_detect` / I | Writes detection/reconstruction thresholds. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/advanced` | `advanced_settings` | `update_settings.advanced` / I | Native guard on advanced features. | 08 `test_advanced_settings_are_guarded.py` |
-| POST `/api/settings/capacity` | `capacity_settings` | `update_settings.capacity` / V | Selects known pack or bounded custom capacity for the car. | 08 `test_pr08_*` |
-| POST `/api/settings/retention` | `save_retention` | `update_settings.retention` / I | Stores pruning policy; poller owns deletion. | 08 `test_pr08_*` |
-| POST `/api/settings/charger-locator/map-threshold` | `save_map_station_threshold` | `update_settings.map_display` station threshold / I | Sets map zoom/density policy. | 08 `test_pr08_*` |
-| POST `/api/settings/map-station-count` | `save_map_station_count` | `update_settings.map_display` station count / I | Caps number of plotted charge stations. | 08 `test_pr08_*` |
-| POST `/api/settings/map-trip-count` | `save_map_trip_count` | `update_settings.map_display` trip count / I | Caps number of drawn trips. | 08 `test_pr08_*` |
+| POST `/api/settings/capacity` | `capacity_settings` | `update_settings.capacity` / V | Selects known pack or bounded custom capacity for the car. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/retention` | `save_retention` | `update_settings.retention` / I | Stores pruning policy; poller owns deletion. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/charger-locator/map-threshold` | `save_map_station_threshold` | `update_settings.map_display` station threshold / I | Sets map zoom/density policy. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/map-station-count` | `save_map_station_count` | `update_settings.map_display` station count / I | Caps number of plotted charge stations. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/map-trip-count` | `save_map_trip_count` | `update_settings.map_display` trip count / I | Caps number of drawn trips. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/abrp` | `save_abrp` | `update_settings.abrp` / V | Stores per-car token and native gate, no plaintext result. | 08 `test_integrations_are_per_car.py` |
-| POST `/api/settings/ntfy`, excluding endpoint | `save_ntfy` | `update_settings.ntfy` / I | Sets topic, event preferences and write-only credentials. | 08 `test_pr08_*` |
-| POST `/api/settings/ntfy`, server | `save_ntfy` | `update_settings.integration_destination` ntfy / I | Destination write with admin and confirmation. | 08 `test_pr08_*` |
+| POST `/api/settings/ntfy`, excluding endpoint | `save_ntfy` | `update_settings.ntfy` / I | Sets topic, event preferences and write-only credentials. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/ntfy`, server | `save_ntfy` | `update_settings.integration_destination` ntfy / I | Destination write with admin and confirmation. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/ntfy/test` | `test_ntfy` | `update_settings.ntfy_test` / I | Sends native test notification; requires configured provider. | 08 `test_ntfy_notifies_the_events_mate_already_detects.py` |
-| POST `/api/settings/mqtt`, excluding destination | `save_mqtt` | `update_settings.mqtt` / I | Stores credentials, prefix, discovery/TLS and enable flags. | 08 `test_pr08_*` |
-| POST `/api/settings/mqtt`, broker/port | `save_mqtt` | `update_settings.integration_destination` MQTT / I | Changes live telemetry destination; admin and confirmation. | 08 `test_pr08_*` |
-| POST `/api/settings/mqtt/test` | `test_mqtt` | `update_settings.mqtt_test` / I | Tests configured broker, no arbitrary MQTT publisher. | 08 `test_pr08_*` |
-| POST `/api/settings/geocoder` | `save_geocoder` | `update_settings.geocoder` / I | Selects supported provider; API keys write-only. | 08 `test_pr08_*` |
+| POST `/api/settings/mqtt`, excluding destination | `save_mqtt` | `update_settings.mqtt` / I | Stores credentials, prefix, discovery/TLS and enable flags. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/mqtt`, broker/port | `save_mqtt` | `update_settings.integration_destination` MQTT / I | Changes live telemetry destination; admin and confirmation. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/mqtt/test` | `test_mqtt` | `update_settings.mqtt_test` / I | Tests configured broker, no arbitrary MQTT publisher. | 08 `test_pr08_configuration.py` |
+| POST `/api/settings/geocoder` | `save_geocoder` | `update_settings.geocoder` / I | Selects supported provider; API keys write-only. | 08 `test_pr08_configuration.py` |
 | POST `/api/settings/charger-locator` | `save_charger_locator` | `update_settings.charger_locator` / I | Selects native locator and stores keys/flags. | 08 `test_charger_locator.py` |
 | POST `/api/settings/charger-locator/test` | `test_charger_locator_keys` | `update_settings.charger_locator_test` / I | Tests configured provider, no arbitrary URL. | 08 `test_charger_locator.py` |
 | POST `/api/settings/charger-locator/backfill` | `backfill_charger_links` | `admin.charger_locator_backfill` / V | Starts native persisted record enrichment with location permission and confirmation. | 12 `test_pr12_*` |
@@ -363,7 +363,7 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 | `web/main.py:_wallbox_sessions_grouped`, `_wallbox_totals`; `web/db_reader.py:get_ready_automation_config`; `web/ha_client.py:get_history`, `get_live` | 05 | Scoped snapshot/integration read boundaries. Do not edit provider-setting or schedule-write primitives here. |
 | `web/db_reader.py:save_trip_note`, `save_charge_note`, `add_manual_charge`, `update_manual_charge`, `delete_trip`, `delete_charge`, `merge_trips`, `unmerge_trip`, `merge_charges`, `unmerge_charges`, `set_charge_cost`, `set_charge_free`, `set_charge_gross_kwh`, `set_charge_solar_kwh`, `set_charge_location_name`, `set_charge_location_url`, `update_fuel_purchase`, `delete_fuel_purchase` | 07 | Record writes including ownership, full merge effects, and typed clear-vs-omit. Pricing computation is read/reused, not changed. |
 | `web/maintenance.py:add_log`, `delete_log`, `add_event`, `delete_event`, `add_visit`, `set_tyre_prior_km`, `set_baseline` | 07 | Per-vehicle maintenance mutation with explicit target and existing validation. |
-| `web/db_reader.py:save_cost_modes`, `save_cost_config`, `update_charge_price`, `save_dynamic_price_entity_for`, `save_custom_kwh_entity_for`, `save_charging_place`; `web/main.py:_get_wallbox_profiles`, `_set_wallbox_profiles` | 08 | Typed price and integration configuration boundaries, preserving Mate's computation and validated destinations. |
+| `web/db_reader.py:save_cost_modes`, `save_cost_config`, `update_charge_price`, `save_dynamic_price_entity_for`, `save_custom_kwh_entity_for`, `save_charging_place`, `save_ha_connection`, `save_integration_settings`, `pending_home_charges`, `auto_confirm_home_charges`, `price_default_home_charges`; `web/main.py:_get_wallbox_profiles`, `_set_wallbox_profiles`, `_save_wallbox_profile`, `_load_wallbox_profile`, `_delete_wallbox_profile`, `_save_prices`, `_save_capacity` | 08 | Typed price and integration configuration boundaries, preserving Mate's computation and validated destinations. |
 | `web/main.py:run_command`, `_blocked_while_driving`, `_DRIVE_LOCKED`, `_last_command_at`, `_post_command_refresh`; `web/command_client.py:LeapmotorSession.execute`, `_execute_inner` | 09 | Owns dispatch, cooldown, call-local outcome/readback and exact target. Browser route formatting stays unchanged. |
 | `poller/mate_api_runtime/api_v2_bridge.py:NewAPIClient._remote_control_raw`, `_the_cars_word`; `web/db_reader.py:log_command`, `settle_command` | 09 | Receipt/readback ownership follows exact VIN and log ID; poller MQTT and Ready callers retain the same locking and outcome contract. |
 | `web/main.py:_COMMANDS`, `set_seat`, `set_windows_api`, `set_climate_temp_api`, `set_fan_level_api`, `set_recirc_api`; `web/command_client.py:set_windows`, `set_climate_temp`, `set_fan_level`, `set_recirc` | 10 | Owns typed entries and slider adapters over PR 09. Preserve native validations and no added slider cooldown/motion gates. |
@@ -437,3 +437,13 @@ Reproduce with `python -m pytest mcp/tests/test_pr05_schedules.py`. Reads use on
 | `db_reader.get_charge_power_curve`, `wallbox_power_samples`, `main._wallbox_overlay`, `ha_client.step_hold` | Verified car and home charge ID | Compare stored power samples on the car's timeline without contacting Home Assistant. |
 
 All navigation views require `read` and `location`. Vehicle lookups reject missing or stale positions before contacting providers. Demo navigation is unavailable. The adapter tests in `test_pr05_integrations.py` and `test_pr05_schedules.py` use synthetic data and fake services.
+
+## PR 08 pricing and configuration writes
+
+Run `python -m pytest -q mcp/tests/test_pr08_configuration.py tests/test_auto_home.py tests/test_wallbox_profiles.py`. The three adapters use the catalog scopes and confirmation rules. Shared settings use the instance target. Vehicle changes bind the account, VIN and local row to the preview and recheck them before writing.
+
+| Adapter | Native contract | Boundary |
+| --- | --- | --- |
+| `mate_update_prices` | `main._save_prices`, `db_reader.pending_home_charges`, `_merged_piece_ids`, `_update_charge_type`, `save_charging_place` | Flat rates update the active profile. Enabling a Home toggle checks every affected piece on verified vehicles in one transaction. The result lists old and new costs, including confirmed pieces repriced by Mate. Charging places require a vehicle and location permission. |
+| `mate_update_wallbox` | `main._save_wallbox_profile`, `_load_wallbox_profile`, `_delete_wallbox_profile`, `db_reader.save_ha_connection`, `ha_client.test_connection` | Connection changes and profile loads require admin and confirmation. Profile snapshots keep encrypted credentials. Mapping and keyword changes clear the active marker. |
+| `mate_update_settings` | `db_reader.set_setting`, `save_integration_settings`, `main._save_capacity`, `mqtt_check.check_connection`, `ntfy_push.post`, charger locator key tests | Capacity and ABRP tokens use the verified car. ABRP enablement remains shared. The poller consumes saved settings. Destination changes require admin and confirmation. Provider tests use saved configuration. Cloud import only updates the two native policy keys. |

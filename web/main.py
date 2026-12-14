@@ -3740,11 +3740,8 @@ def _ha_test_html() -> str:
 async def save_ha(request: Request):
     """Save the standalone HA URL + Long-Lived token, then test the connection."""
     form = await request.form()
-    if "ha_url" in form:
-        db_reader.set_setting("ha_url", (form.get("ha_url") or "").strip())
-    if form.get("ha_token"):  # don't wipe a saved token on an empty submit
-        db_reader.set_secret("ha_token", form.get("ha_token").strip())
-    db_reader.set_setting("wallbox_active_profile", "")  # settings edited directly → stale
+    url = (form.get("ha_url") or "").strip() if "ha_url" in form else None
+    db_reader.save_ha_connection(url, form.get("ha_token"))
     return HTMLResponse(_ha_test_html())
 
 
@@ -3919,26 +3916,9 @@ async def wallbox_profiles_list(request: Request):
     ))
 
 
-@app.post("/api/settings/wallbox-profiles/save", response_class=HTMLResponse)
-async def wallbox_profile_save(request: Request):
-    """Snapshot the active wallbox settings (HA URL, token, keywords, entity mapping,
-    energy prices and wallbox flags) under a user-chosen name so it can be restored
-    later with one click."""
+def _save_wallbox_profile(profiles: list, name: str) -> str:
     import uuid
-    form = await request.form()
-    name = (form.get("name") or "").strip()
-    t = i18n.get_t(db_reader.get_language())
-    profiles = _get_wallbox_profiles()
-    if not name:
-        return templates.TemplateResponse(request, "partials/wallbox_profiles.html", _ctx(
-            profiles=profiles,
-            wb_profile_error=t("wb_profile_name_required"),
-        ))
-    if any(p["name"].strip().lower() == name.lower() for p in profiles):
-        return templates.TemplateResponse(request, "partials/wallbox_profiles.html", _ctx(
-            profiles=profiles,
-            wb_profile_error=t("wb_profile_name_taken"),
-        ))
+
     prices = db_reader.get_charge_prices()
     profiles.append({
         "id": uuid.uuid4().hex[:8],
@@ -3957,6 +3937,54 @@ async def wallbox_profile_save(request: Request):
     _set_wallbox_profiles(profiles)
     new_id = profiles[-1]["id"]
     db_reader.set_setting("wallbox_active_profile", new_id)
+    return new_id
+
+
+def _load_wallbox_profile(profile: dict) -> None:
+    profile_id = profile["id"]
+    db_reader.save_ha_connection(profile.get("ha_url", ""), profile.get("ha_token"))
+    db_reader.set_setting("wb_keywords", profile.get("wb_keywords", ""))
+    db_reader.set_setting("wallbox_entities", profile.get("wallbox_entities", ""))
+    db_reader.set_setting("wallbox_enabled", profile.get("wallbox_enabled", "0"))
+    db_reader.set_setting("wallbox_auto_home", profile.get("wallbox_auto_home", "0"))
+    for price_key in ("price_home_kwh", "price_ac_kwh", "price_fast_kwh", "price_hpc_kwh"):
+        val = profile.get(price_key)
+        if val is not None:
+            try:
+                db_reader.update_charge_price(price_key, float(val))
+            except (ValueError, TypeError):
+                pass
+    db_reader.set_setting("wallbox_active_profile", profile_id)
+
+
+def _delete_wallbox_profile(profile_id: str) -> list:
+    profiles = [p for p in _get_wallbox_profiles() if p["id"] != profile_id]
+    _set_wallbox_profiles(profiles)
+    if db_reader.get_setting("wallbox_active_profile", "") == profile_id:
+        db_reader.set_setting("wallbox_active_profile", "")
+    return profiles
+
+
+@app.post("/api/settings/wallbox-profiles/save", response_class=HTMLResponse)
+async def wallbox_profile_save(request: Request):
+    """Snapshot the active wallbox settings (HA URL, token, keywords, entity mapping,
+    energy prices and wallbox flags) under a user-chosen name so it can be restored
+    later with one click."""
+    form = await request.form()
+    name = (form.get("name") or "").strip()
+    t = i18n.get_t(db_reader.get_language())
+    profiles = _get_wallbox_profiles()
+    if not name:
+        return templates.TemplateResponse(request, "partials/wallbox_profiles.html", _ctx(
+            profiles=profiles,
+            wb_profile_error=t("wb_profile_name_required"),
+        ))
+    if any(p["name"].strip().lower() == name.lower() for p in profiles):
+        return templates.TemplateResponse(request, "partials/wallbox_profiles.html", _ctx(
+            profiles=profiles,
+            wb_profile_error=t("wb_profile_name_taken"),
+        ))
+    _save_wallbox_profile(profiles, name)
     return templates.TemplateResponse(request, "partials/wallbox_profiles.html", _ctx(
         profiles=profiles, wb_profile_error=None,
     ))
@@ -3980,21 +4008,7 @@ async def wallbox_profile_load(request: Request, profile_id: str):
             profiles=profiles,
             wb_profile_error=t("wb_profile_not_found"),
         ))
-    db_reader.set_setting("ha_url", profile.get("ha_url", ""))
-    if profile.get("ha_token"):
-        db_reader.set_setting("ha_token", profile["ha_token"])  # already encrypted
-    db_reader.set_setting("wb_keywords", profile.get("wb_keywords", ""))
-    db_reader.set_setting("wallbox_entities", profile.get("wallbox_entities", ""))
-    db_reader.set_setting("wallbox_enabled", profile.get("wallbox_enabled", "0"))
-    db_reader.set_setting("wallbox_auto_home", profile.get("wallbox_auto_home", "0"))
-    for price_key in ("price_home_kwh", "price_ac_kwh", "price_fast_kwh", "price_hpc_kwh"):
-        val = profile.get(price_key)
-        if val is not None:
-            try:
-                db_reader.update_charge_price(price_key, float(val))
-            except (ValueError, TypeError):
-                pass
-    db_reader.set_setting("wallbox_active_profile", profile_id)
+    _load_wallbox_profile(profile)
     return Response(status_code=204, headers={"HX-Refresh": "true"})
 
 
@@ -4002,10 +4016,7 @@ async def wallbox_profile_load(request: Request, profile_id: str):
 async def wallbox_profile_delete(request: Request, profile_id: str):
     """Remove a saved wallbox profile (irreversible). Clears the active-profile
     indicator if the deleted one was the one currently in use."""
-    profiles = [p for p in _get_wallbox_profiles() if p["id"] != profile_id]
-    _set_wallbox_profiles(profiles)
-    if db_reader.get_setting("wallbox_active_profile", "") == profile_id:
-        db_reader.set_setting("wallbox_active_profile", "")
+    profiles = _delete_wallbox_profile(profile_id)
     return templates.TemplateResponse(request, "partials/wallbox_profiles.html", _ctx(
         profiles=profiles, wb_profile_error=None,
     ))
@@ -4694,9 +4705,7 @@ def _charge_facts(curve: dict) -> dict:
             "avg_kw": kw_secs / secs if secs > 0 else None}
 
 
-@app.post("/api/settings/prices", response_class=HTMLResponse)
-async def save_prices(request: Request):
-    form = await request.form()
+def _save_prices(form) -> None:
     for key in ["price_home_kwh", "price_ac_kwh", "price_fast_kwh", "price_hpc_kwh"]:
         val = form.get(key)
         if val:
@@ -4723,6 +4732,12 @@ async def save_prices(request: Request):
                 break
         if updated:
             _set_wallbox_profiles(profiles)
+
+
+@app.post("/api/settings/prices", response_class=HTMLResponse)
+async def save_prices(request: Request):
+    form = await request.form()
+    _save_prices(form)
     t = i18n.get_t(db_reader.get_language())
     return HTMLResponse(f'<span style="color:#22c55e;font-size:13px">{t("costs_saved")}</span>')
 
@@ -6164,6 +6179,11 @@ async def capacity_settings(request: Request):
         nominal = max(10.0, min(float(_typed), 200.0)) if _typed else None
     except (ValueError, TypeError):
         return HTMLResponse('<span style="color:#ef4444">Invalid value</span>', status_code=400)
+    _save_capacity(kwh, nominal)
+    return HTMLResponse(f'<span style="color:#22c55e">✓ {kwh:g} kWh</span>')
+
+
+def _save_capacity(kwh: float, nominal: float | None) -> None:
     if nominal is None:
         # Sent empty: keep the car's reference, or snapshot the capacity being replaced, its own.
         nominal = db_reader.get_soh_reference_kwh() or db_reader.get_battery_capacity_kwh()
@@ -6178,7 +6198,6 @@ async def capacity_settings(request: Request):
     # Before v3.14.1 only the wizard could answer it, so a car corrected properly from here went on
     # being accused — @cookingeek, on the first install with two real cars.
     db_reader.mark_vehicle_configured()
-    return HTMLResponse(f'<span style="color:#22c55e">✓ {kwh:g} kWh</span>')
 
 
 _BOOST_DEFAULT_S = 300   # 5 min — covers the "got in the car → started driving" window
