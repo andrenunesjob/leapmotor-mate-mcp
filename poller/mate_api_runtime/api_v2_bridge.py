@@ -33,7 +33,6 @@ from leapmotor_cloud.cloud import ALLOWED_HOSTS, GLOBAL_ORIGIN, CENTER_ORIGIN, _
 from leapmotor_cloud.signing import sign_authenticated
 from leapmotor_cloud.session import session_device_id
 from leapmotor_cloud.b10_commands import CommandReceipt, interpret
-from contextvars import ContextVar
 from command_contracts import COMMAND_RULES, APPOINTMENT_PATH, prepare, charge
 from session_material import certificate_usable as _certificate_usable_uncached
 
@@ -60,7 +59,13 @@ def certificate_usable(cert_path, key_path, **kwargs):
         _certificate_answer_cache[key] = _certificate_usable_uncached(cert_path, key_path)
     return _certificate_answer_cache[key]
 
-command_guard = ContextVar("command_guard", default=None)
+
+
+class _CommandGuard(threading.local):
+    current = None
+
+
+command_guard = _CommandGuard()
 
 
 class CommandBlocked(LeapmotorApiError):
@@ -815,7 +820,7 @@ class NewAPIClient(MateClientCompatibility):
             self.login()
             encrypted=encrypt_operate_password(self.operation_password,self.token)
             route=self.route(vin)
-            guard=command_guard.get()
+            guard=command_guard.current
             if guard:
                 guard(self,vin)
             self._wire(route['appCenter'],VERIFY_PATH,dict(vin=vin,operatePassword=encrypted),form=True)

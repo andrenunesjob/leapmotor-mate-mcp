@@ -301,3 +301,18 @@ def test_revocation_during_native_pin_check_prevents_submission(cars, monkeypatc
     assert result.outcome == Outcome.NOT_SENT and result.reason == 'contract'
     assert [path for path, _ in api.sent] == [bridge.VERIFY_PATH]
     assert cars.history()[0]['outcome'] == 'not_sent'
+
+
+def test_nested_dispatch_restores_outer_target_after_exception():
+    def fail():
+        assert command_client._dispatch.call.vin == 'SYNTHETIC_B'
+        raise ValueError('rejected')
+
+    def outer():
+        with pytest.raises(ValueError, match='rejected'):
+            command_client.dispatch('SYNTHETIC_B', fail)
+        assert command_client._dispatch.call.vin == 'SYNTHETIC_A'
+        return True, ''
+
+    command_client.dispatch('SYNTHETIC_A', outer)
+    assert command_client._dispatch.call is None

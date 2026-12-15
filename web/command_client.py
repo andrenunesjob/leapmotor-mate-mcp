@@ -6,7 +6,6 @@ import ssl
 import time
 import logging
 import threading
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from collections.abc import Callable, Set
 from typing import TypeVar
@@ -297,18 +296,23 @@ class CommandCall:
     account: tuple | None = field(default=None, repr=False)
 
 
-_active_command = ContextVar("active_command", default=None)
+# Dispatch and the native action run synchronously in the vehicle_scope thread.
+class _DispatchState(threading.local):
+    call = None
+
+
+_dispatch = _DispatchState()
 command_observer = None
 
 
 def dispatch(vin, fn, *, guard=None, car_type=""):
     call = CommandCall(vin, guard, car_type)
-    token = _active_command.set(call)
+    previous, _dispatch.call = _dispatch.call, call
     try:
         ok, message = fn()
         return ok, message, call
     finally:
-        _active_command.reset(token)
+        _dispatch.call = previous
 
 
 class LeapmotorSession:
@@ -335,7 +339,7 @@ class LeapmotorSession:
         would keep firing at the old car for as long as the token lasts. Falls back to the first car
         when nothing is selected (every single-car install) or when the selection names a car this
         account no longer has — a stale setting must never leave a command with no target."""
-        call = _active_command.get()
+        call = _dispatch.call
         if call is not None:
             return next((car for car in self._vehicles if car.vin == call.vin), None)
         cars = self._vehicles or ([self._vehicle] if self._vehicle else [])
@@ -427,7 +431,7 @@ class LeapmotorSession:
             action = sys._getframe(1).f_code.co_name
         except Exception:
             action = "command"
-        call = _active_command.get() or CommandCall("")
+        call = _dispatch.call or CommandCall("")
         call.action = action
         ok, msg = self._execute_inner(action_fn, call)
         try:
@@ -468,11 +472,12 @@ class LeapmotorSession:
                     return False, (f"No operation PIN for {getattr(target, 'car_type', '') or 'the car'} "
                                    f"·{target.vin[-6:]}: set it in Settings → Vehicle")
                 self._api.last_new_command_receipt = None
-                token = api_v2_bridge.command_guard.set(call.guard)
+                guards = api_v2_bridge.command_guard
+                previous, guards.current = guards.current, call.guard
                 try:
                     action_fn(self._api, target.vin)
                 finally:
-                    api_v2_bridge.command_guard.reset(token)
+                    guards.current = previous
                     call.account = (getattr(self._api, "username", None), getattr(self._api, "user_id", None))
                     call.receipt = self._api.last_new_command_receipt
                     if getattr(call.receipt, "outcome", None) == "rejected":
@@ -1580,7 +1585,7 @@ def _session_car_type() -> str:
     carrying the T03's native 50 — above the C10's full-open 10, which the car silently ignores, so
     nothing moved at all. Same for the T03 climate rewrite and the T03 A/C-off body (#67).
     """
-    call = _active_command.get()
+    call = _dispatch.call
     if call and call.car_type:
         return call.car_type.upper()
     v = _session._target()
