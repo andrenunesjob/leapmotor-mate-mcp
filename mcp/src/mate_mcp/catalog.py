@@ -56,7 +56,7 @@ _TOOLS = (
     _tool("update_wallbox", "08", "edit", "set_connection set_entities set_keywords save_profile load_profile delete_profile test_connection set_enabled", destructive=True, open_world=True, implemented=True),
     _tool("update_settings", "08", "edit", "language currency units timezone poll_cadence trip_defaults outside_temp elevation cloud_import charge_detect capacity retention advanced map_display abrp ntfy ntfy_test mqtt mqtt_test geocoder charger_locator charger_locator_test integration_destination", destructive=True, open_world=True, implemented=True),
     _tool("refresh_vehicle", "09", "read", "refresh boost"),
-    _tool("get_command_status", "09", "read"),
+    _tool("get_command_status", "09", "read", implemented=True),
     _tool("send_command", "10", "control", "lock unlock open_trunk close_trunk find_car ac_on ac_off quick_cool quick_heat quick_vent windshield_defrost battery_preheat open_sunshade close_sunshade unlock_charger steering_heat_on steering_heat_off mirror_heat_on mirror_heat_off", open_world=True),
     _tool("set_climate", "10", "control", "temperature fan recirculation", open_world=True),
     _tool("set_comfort", "10", "control", "seat windows_open windows_close", open_world=True),

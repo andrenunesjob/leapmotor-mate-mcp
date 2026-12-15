@@ -36,6 +36,6 @@ def test_upgrade_preserves_foundation_and_rolls_back_partial_script(tmp_path):
 
 def test_clean_install_rejects_unknown_events(tmp_path):
     with Store(tmp_path).connect() as db:
-        assert db.execute('SELECT max(version) FROM schema_migrations').fetchone()[0] == 6
+        assert db.execute('SELECT name FROM schema_migrations WHERE version=6').fetchone()[0] == '06_confirmation.sql'
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("INSERT INTO audit (at, event, summary, outcome) VALUES (1, 'text', 'x', 'done')")

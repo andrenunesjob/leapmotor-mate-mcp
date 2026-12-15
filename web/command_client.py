@@ -6,9 +6,11 @@ import ssl
 import time
 import logging
 import threading
+from dataclasses import dataclass, field
 from collections.abc import Callable, Set
 from typing import TypeVar
 
+import api_v2_bridge
 from api_backend import LeapmotorApiClient
 from api_v2_bridge import is_refused_password
 from leapmotor_cloud import mate_compat
@@ -280,6 +282,39 @@ def _note_login(exc) -> None:
         log.debug("poll_log skipped: %s", exc)
 
 
+@dataclass
+class CommandCall:
+    """One synchronous dispatch. The browser and the fork keep the same native command functions."""
+    vin: str
+    guard: Callable | None = field(default=None, repr=False)
+    car_type: str = ""
+    receipt: object = None
+    blocked: str | None = None
+    log_id: int | None = None
+    refusal: tuple | None = None
+    action: str = ""
+    account: tuple | None = field(default=None, repr=False)
+
+
+# Dispatch and the native action run synchronously in the vehicle_scope thread.
+class _DispatchState(threading.local):
+    call = None
+
+
+_dispatch = _DispatchState()
+command_observer = None
+
+
+def dispatch(vin, fn, *, guard=None, car_type=""):
+    call = CommandCall(vin, guard, car_type)
+    previous, _dispatch.call = _dispatch.call, call
+    try:
+        ok, message = fn()
+        return ok, message, call
+    finally:
+        _dispatch.call = previous
+
+
 class LeapmotorSession:
     """Login once, reuse token for all subsequent API calls."""
 
@@ -304,6 +339,9 @@ class LeapmotorSession:
         would keep firing at the old car for as long as the token lasts. Falls back to the first car
         when nothing is selected (every single-car install) or when the selection names a car this
         account no longer has — a stale setting must never leave a command with no target."""
+        call = _dispatch.call
+        if call is not None:
+            return next((car for car in self._vehicles if car.vin == call.vin), None)
         cars = self._vehicles or ([self._vehicle] if self._vehicle else [])
         if not cars:
             return None
@@ -393,47 +431,71 @@ class LeapmotorSession:
             action = sys._getframe(1).f_code.co_name
         except Exception:
             action = "command"
-        ok, msg = self._execute_inner(action_fn)
-        self.last_log_id = None
+        call = _dispatch.call or CommandCall("")
+        call.action = action
+        ok, msg = self._execute_inner(action_fn, call)
         try:
             import db_reader as _dr
-            self.last_log_id = _dr.log_command(action, _classify_outcome(ok, msg),
-                                               int((time.monotonic() - t0) * 1000),
-                                               vin=getattr(self._target(), "vin", "") or "")
+            outcome = getattr(call.receipt, "outcome", None)
+            category = {"confirmed": "confirmed", "accepted": "accepted_unconfirmed",
+                        "accepted_untracked": "accepted_unconfirmed", "rejected": "rejected",
+                        "unconfirmed": "timeout_car"}.get(outcome, "cloud_unreachable")
+            if call.guard is None and call.receipt is None:
+                category = _classify_outcome(ok, msg)
+            call.log_id = _dr.log_command(action, category, int((time.monotonic() - t0) * 1000), vin=call.vin)
+            if call.log_id and command_observer and call.guard is None and call.account:
+                command_observer(call)
         except Exception:
-            pass
+            log.debug("Command logging unavailable")
+        self.last_log_id = call.log_id
         return ok, msg
 
-    def _execute_inner(self, action_fn) -> tuple[bool, str]:
+    def _execute_inner(self, action_fn, call=None) -> tuple[bool, str]:
         with self._lock:
+            call = call or CommandCall("")
             # Before any early return: the last command's refusal would be recorded against this one.
             self.last_refusal = None
             try:
                 self._connect()
                 target = self._target()
                 if target is None:
+                    call.blocked = "contract"
                     return False, "No vehicle selected"
+                call.vin = target.vin
+                if call.car_type and (getattr(target, 'car_type', '') or '').upper() != call.car_type.upper():
+                    call.blocked = "contract"
+                    return False, "Command vehicle model changed"
+                if call.guard:
+                    call.guard(self._api, target.vin)
                 if not self._use_pin_of(target.vin):
+                    call.blocked = "no_pin"
                     return False, (f"No operation PIN for {getattr(target, 'car_type', '') or 'the car'} "
                                    f"·{target.vin[-6:]}: set it in Settings → Vehicle")
                 self._api.last_new_command_receipt = None
-                action_fn(self._api, target.vin)
-                receipt = self._api.last_new_command_receipt
+                guards = api_v2_bridge.command_guard
+                previous, guards.current = guards.current, call.guard
+                try:
+                    action_fn(self._api, target.vin)
+                finally:
+                    guards.current = previous
+                    call.account = (getattr(self._api, "username", None), getattr(self._api, "user_id", None))
+                    call.receipt = self._api.last_new_command_receipt
+                    if getattr(call.receipt, "outcome", None) == "rejected":
+                        call.refusal = self.last_refusal = (target.vin, getattr(call.receipt, "api_code", None))
+                receipt = call.receipt
                 if receipt is None:
                     return False, "New API command returned no receipt; not retried"
                 if receipt.outcome == "confirmed":
                     return True, "The car carried it out"
                 if receipt.outcome in ("accepted", "accepted_untracked"):
                     return True, "Cloud accepted; physical execution not confirmed"
-                if receipt.outcome == "rejected":
-                    # Keep the cloud's own code: 40 (no such permission) is the cloud saying
-                    # this car has not got this command, which the caller records per VIN.
-                    self.last_refusal = (target.vin, getattr(receipt, "api_code", None))
                 return False, "Remote control result " + receipt.outcome + "; not retried"
             except Exception as exc:
                 # Do not log exception text: upstream errors may contain secrets. A refusal Mate's
                 # own contract made is its fixed wording — "Command not sent: ability_absent for
                 # 230" — and is the only record of why a command never left (#400): that one is kept.
+                if isinstance(exc, api_v2_bridge.CommandBlocked):
+                    call.blocked = "contract"
                 said = str(exc)
                 reason = said if said.startswith("Command not sent: ") else type(exc).__name__
                 log.warning("API v2 command failed or was blocked (%s); no automatic retry", reason)
@@ -471,7 +533,7 @@ class LeapmotorSession:
                         own or "?", self._STATUS_PATH_FALLBACK)
             return raw
 
-    def get_fresh_signals(self, vin: str | None = None) -> dict | None:
+    def get_fresh_signals(self, vin: str | None = None, *, account=None) -> dict | None:
         """The live signals of the car `vin` names; without one, of the car the picker is on.
 
         🔴 A caller that WRITES what it reads names the car, and hands the same VIN to
@@ -482,10 +544,14 @@ class LeapmotorSession:
             for attempt in range(2):
                 try:
                     self._connect()
+                    if account and (self._api.username, self._api.user_id) != account:
+                        return None
                     car = self._car(vin) if vin else None
                     if vin and car is None:
                         return None    # a car this account no longer lists: read no other one instead
                     raw = self._raw_status(car)
+                    if account and (self._api.username, self._api.user_id) != account:
+                        return None
                     data = (raw or {}).get("data") or {}
                     # C10/B10: numeric `signal` dict. T03/EU: named fields at top level.
                     return data.get("signal") or _named_fields_to_signal(data)
@@ -1018,8 +1084,8 @@ def detect_vehicle(user: str, pwd: str, pin: str) -> dict:
         return {"error": str(e), "password_refused": is_refused_password(e)}
 
 
-def get_fresh_signals(vin: str | None = None) -> dict | None:
-    return _session.get_fresh_signals(vin)
+def get_fresh_signals(vin: str | None = None, *, account=None) -> dict | None:
+    return _session.get_fresh_signals(vin, account=account) if account else _session.get_fresh_signals(vin)
 
 def last_command_log_id() -> int | None:
     """The command_log row of the last command sent, so the reading after it can settle it (D#511)."""
@@ -1519,6 +1585,9 @@ def _session_car_type() -> str:
     carrying the T03's native 50 — above the C10's full-open 10, which the car silently ignores, so
     nothing moved at all. Same for the T03 climate rewrite and the T03 A/C-off body (#67).
     """
+    call = _dispatch.call
+    if call and call.car_type:
+        return call.car_type.upper()
     v = _session._target()
     return (getattr(v, "car_type", "") or "").upper() if v else ""
 def _t03_force_manual(operate: str, mode: str) -> tuple[str, str]:

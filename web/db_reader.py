@@ -5359,7 +5359,7 @@ def log_command(action: str, outcome: str, latency_ms: Optional[int] = None,
         return None
 
 
-def settle_command(row_id: Optional[int], outcome: str, latency_ms: Optional[int]) -> None:
+def settle_command(row_id: Optional[int], outcome: str, latency_ms: Optional[int], *, vin=None) -> None:
     """Settle a command the cloud only accepted with what the car's own state then showed (D#511):
     `car_state_confirmed` after `latency_ms`, or `car_state_not_seen` within the wait. Only a row
     still `accepted_unconfirmed` changes: the car's own answer is never overwritten. Best-effort.
@@ -5370,7 +5370,8 @@ def settle_command(row_id: Optional[int], outcome: str, latency_ms: Optional[int
         db = _conn_rw()
         _ensure_command_log(db)
         db.execute("UPDATE command_log SET outcome = ?, latency_ms = ? "
-                   "WHERE id = ? AND outcome = 'accepted_unconfirmed'", (outcome, latency_ms, row_id))
+                   "WHERE id = ? AND outcome = 'accepted_unconfirmed' AND (? IS NULL OR vin = ?)",
+                   (outcome, latency_ms, row_id, vin, vin))
         db.commit()
     except Exception:
         pass
