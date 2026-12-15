@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import pathlib
+import process_lock
+from contextlib import nullcontext
 import threading
 import time
 from datetime import datetime, timezone
@@ -321,7 +323,8 @@ def _handle_mqtt_command(client, service, db, vin: str, cmd: str, value):
     api = client._api
     optimistic = _MQTT_OPTIMISTIC.get(cmd)
     try:
-        with _API_LOCK:  # serialize against the poll loop's get_status (shared HTTP session)
+        plan = process_lock.schedule(vin) if cmd in ("charge_limit", "charge_schedule") else nullcontext()
+        with plan, _API_LOCK:
             # Under the lock: the Ready automation sets the PIN of its own car from the poll loop.
             use_pin_of(api, db, vin)     # MQTT is not scoped to a picked car: the topic names the VIN
             if cmd == "lock":          api.lock_vehicle(vin)

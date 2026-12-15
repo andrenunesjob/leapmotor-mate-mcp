@@ -372,7 +372,8 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 | `web/main.py:_COMMANDS`, `set_seat`, `set_windows_api`, `set_climate_temp_api`, `set_fan_level_api`, `set_recirc_api`; `web/command_client.py:set_windows`, `set_climate_temp`, `set_fan_level`, `set_recirc` | 10 | Owns typed entries and slider adapters over PR 09. Preserve native validations and no added slider cooldown/motion gates. |
 | `web/main.py:set_charge_limit`, `save_charge_schedule_api`, `save_climate_schedule_api`, `save_prepare_car_schedule_api`, `delete_prepare_car_schedule_api`, `prepare_car_now_api`, `prepare_car_off_api`, `save_ready_automation_api`, `nav_send`, `wallbox_set_max_current` | 11 | Schedule and integration writes use typed operations while retaining native rendering and gate behavior. |
 | `web/command_client.py:set_charge_limit`, `save_charge_schedule`, `save_climate_schedule`, `set_prepare_car_schedule`, `prepare_car_now`, `prepare_car_off`, `send_destination`; `web/db_reader.py:save_ready_automation_config`, `set_charge_schedule_window`; `web/ha_client.py:set_max_current` | 11 | Writes preserve unrelated schedules, per-step outcomes, and existing bounds; requires separate write checks and command receipts. |
-| `poller/main.py:_apply_charge_schedule`, `_set_charge_limit_preserving` | 11 | Schedule update paths share the later per-VIN schedule lock with browser and MCP. PR 01 does not change poller commands. |
+| `poller/main.py:_handle_mqtt_command`, `_apply_charge_schedule`, `_set_charge_limit_preserving`, `poller/mate_api_runtime/process_lock.py:schedule` | 11 | Both MQTT writers acquire the VIN lock at their shared entry before the API lock. |
+| `web/main.py:_schedule_write`, `web/command_client.py:build_climate_entry`, `prepare_off_steps`, `web/ha_client.py:_request`, `call_service` | 11 | Browser schedule targeting, shared appointment and preparation adapters, and an optional Home Assistant base URL check. |
 | `web/main.py:setup_submit`, `account_logout`, `account_factory_reset`, `_restart_container`, `demo_enable`, `demo_disable`, `import_database`, `export_database`, `diagnostics_bundle`, `missed_charges_apply`, `backfill_charger_links`, `_csv_response`, `research_logbook_add`, `_build_research_export`, `research_consent_accept` | 12 | Owns needed native administration and export boundaries while preserving secret handling and hard restart semantics. |
 | `web/main.py` remaining state-changing handlers listed above | Owner in its action row | Assignment is by exact handler. Where one form splits multiple effects, all effects' owner is the same. Rendering and unchanged compatibility branches do not confer permission to edit shared symbols. |
 
@@ -470,3 +471,14 @@ The catalog supplies the command enum. The capabilities view filters it per vehi
 | `mate_set_comfort` | `seat_comfort` maps passenger to copilot and off to zero. `set_windows` maps close to zero and open to a positive model stop. |
 
 Run `python -m pytest -q mcp/tests/test_pr10_controls.py tests/test_ability_gated_commands.py tests/test_t03_climate_off_full_payload.py`.
+
+## PR 11 schedules and integration actions
+
+| Adapter | Native boundary and test evidence |
+| --- | --- |
+| `mate_update_schedules` | Browser and MQTT writers share the VIN lock with MCP. Read the full live plan under the lock. A stale fingerprint returns a new version and a projected snapshot. If the passive view lacks a complete version, use 64 zeroes for the initial fingerprint. No write can match that placeholder. Charge limit reads and preserves the remaining fields. Appointment times use the native TZ clock. Ready rules use the local configuration fingerprint. Positive window positions require confirmation. |
+| `mate_prepare_car` | Native preparation bundle and individual off steps. Preserve each receipt and report mixed results as unknown. |
+| `mate_send_destination` | Use the selected vehicle's native PIN and navigation permission. |
+| `mate_set_wallbox_current` | Bind the configured Home Assistant base, number entity and amp limits. Recheck before calling the number service. |
+
+Run `python -m pytest -q mcp/tests/test_pr11_actions.py tests/test_mqtt_charge_schedule.py tests/test_mqtt_charge_limit.py tests/test_prepare_car_oneshots.py`. Run `bash mcp/scripts/docker-checks.sh` for the network-isolated demo command checks.

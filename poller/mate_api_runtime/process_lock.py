@@ -62,3 +62,11 @@ def exclusive(path):
             finally:
                 if posix:
                     fcntl.lockf(lock, fcntl.LOCK_UN)
+
+
+def schedule(vin, db_path=None):
+    """Acquire before the session or MQTT API lock. All writers use the same mounted directory."""
+    if not vin or not vin.replace('_', '').replace('-', '').isalnum():
+        raise ValueError('Invalid vehicle identity')
+    root = Path(db_path or os.environ.get('DB_PATH', 'leapmotor_mate.db')).resolve().parent
+    return exclusive(root / 'locks' / f'schedule-{vin}.lock')

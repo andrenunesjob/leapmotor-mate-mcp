@@ -94,10 +94,10 @@ def _tls_context(base: str) -> ssl.SSLContext:
     return ctx
 
 
-def _request(path: str, method: str = "GET", payload: object | None = None) -> tuple[int, object]:
+def _request(path: str, method: str = "GET", payload: object | None = None, *, expected_base=None) -> tuple[int, object]:
     """base+path with bearer auth. Returns (status, parsed_json_or_text)."""
     base, token = _creds()
-    if not base or not token:
+    if not base or not token or (expected_base is not None and expected_base != base):
         raise RuntimeError("not_configured")
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
@@ -475,12 +475,13 @@ def _f(v, default):
         return default
 
 
-def call_service(domain: str, service: str, data: dict) -> bool:
+def call_service(domain: str, service: str, data: dict, *, expected_base=None) -> bool:
     """POST /api/services/<domain>/<service>. True on 2xx."""
     if not is_configured():
         return False
     try:
-        status, _ = _request(f"/api/services/{domain}/{service}", method="POST", payload=data)
+        options = {"expected_base": expected_base} if expected_base is not None else {}
+        status, _ = _request(f"/api/services/{domain}/{service}", method="POST", payload=data, **options)
         return 200 <= status < 300
     except Exception:  # noqa: BLE001
         return False
