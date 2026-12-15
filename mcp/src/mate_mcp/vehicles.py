@@ -56,6 +56,10 @@ class Vehicles:
             replace_members(self.store, _DEMO, (row["vin"] for row in local), datetime.now(timezone.utc).isoformat())
             binding, source, check = _DEMO, "demo", lambda: None
         else:
+            with self.store.connect() as db:
+                reset = db.execute("SELECT 1 FROM operations WHERE action='factory_reset' AND status!='failed' LIMIT 1").fetchone()
+            if reset and not db_reader.is_setup_complete():
+                return [], "cache"
             proof = self._proof()
             binding, source, check = proof.binding, "cache", lambda: self._proof(proof)
             local = db_reader.get_vehicles()

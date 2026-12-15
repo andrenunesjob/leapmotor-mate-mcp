@@ -115,6 +115,48 @@ def demo_commands(headers, data):
           "two matching local receipts, zero provider calls")
 
 
+def admin_restart(headers, data, mode):
+    import sqlite3
+
+    def call(number, action, **args):
+        params = {"name": "mate_admin", "arguments": dict(action=action, **args)}
+        with rpc(headers, "tools/call", params, id=number) as reply:
+            result = rpc_result(reply, "tools/call", id=number)
+            assert not result.get("isError"), action
+            return result["structuredContent"]
+
+    marker = data / "test-admin-operation"
+    policy = data / "mcp" / "mcp.db"
+    mate = data / "leapmotor_mate.db"
+    if mode.startswith("admin-check-"):
+        status = call(2, "operation_status", operation_id=marker.read_text())
+        assert status["status"] == "complete"
+        with sqlite3.connect(mate) as db:
+            count = db.execute("SELECT count(*) FROM trips").fetchone()[0]
+            assert (count > 0) == (mode == "admin-check-restore")
+        with sqlite3.connect(policy) as db:
+            assert db.execute("SELECT count(*) FROM pending_confirmations").fetchone()[0] == 0
+            assert db.execute("SELECT count(*) FROM membership_refresh").fetchone()[0] == 0
+            assert db.execute("SELECT count(*) FROM audit").fetchone()[0] > 0
+        return
+
+    action, args = "factory_reset", {}
+    if mode == "admin-restore":
+        action = "restore"
+        args["name"] = call(2, "backup")["backup"]["name"]
+        with sqlite3.connect(mate) as db:
+            db.execute("DELETE FROM trips")
+    assert call(3, "logout")["outcome"] == "confirmation_required"
+    with sqlite3.connect(policy) as db:
+        db.execute("INSERT INTO membership_refresh VALUES ('fixture','test')")
+    pending = call(4, action, **args)
+    assert pending["outcome"] == "confirmation_required"
+    result = call(5, action, confirmation_token=pending["confirmation_token"], **args)
+    assert result["outcome"] == "done" and result["restart"] and result["status"] == "pending"
+    marker.write_text(result["operation_id"])
+    print("offline admin:", action, "response received before restart")
+
+
 def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
     if mode == "mount-check":
         # Exercise the mounted directory under the same identity as the image CMD.
@@ -137,6 +179,8 @@ def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
     secret_file = "revoked-bearer" if mode == "revoked" else "test-bearer"
     if mode == "commands":
         secret_file = "control-bearer"
+    if mode.startswith("admin-"):
+        secret_file = "admin-bearer"
     bearer = bearer_dir / secret_file
     if S_IMODE(bearer.stat().st_mode) != 0o600:
         raise RuntimeError("expected a private fixture bearer (mode 0600)")
@@ -159,6 +203,9 @@ def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
         headers["MCP-Protocol-Version"] = LATEST_PROTOCOL_VERSION
     with rpc(headers, "notifications/initialized", id=None) as initialized:
         expect_status(initialized, "notifications/initialized", 202)
+    if mode.startswith("admin-"):
+        admin_restart(headers, data, mode)
+        return
     if mode == "commands":
         demo_commands(headers, data)
         return

@@ -32,6 +32,9 @@ def main():
     browser = ProxyHeadersMiddleware(app, trusted_hosts=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"))
     application = ForkApp(app, state_dir(), browser_http=browser)
 
+    from .operations import boot
+    boot(application.store)
+
     class ForkServer(uvicorn.Server):
         def handle_exit(self, sig, frame):
             application.begin_shutdown()
