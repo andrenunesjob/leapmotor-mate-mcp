@@ -63,26 +63,26 @@ Identifiers in the second column are the exact `web/main.py` handler names; look
 | GET `/api/charges/import-template.csv` | `charges_import_template` | `get_charges.import_template` / I | Static CSV template only. | 03 `test_pr03_parity.py` |
 | GET `/costs` | `costs_page` | `get_prices.config`, `get_prices.coverage` / I,V | Instance tariffs exclude places. Vehicle coverage divides spend by priced sessions' billed kWh, including free sessions. | 03 `test_pr03_history.py` |
 | POST `/api/trips/{trip_id}/note` | `set_trip_note` | `update_trips.metadata` / V | Note, classification, drive mode and One-Pedal fields; only owned trip. | 07 `test_user_notes.py` |
-| POST `/api/trips/{trip_id}/places` | `trip_look_up_places` | `update_trips.lookup_places` / V + `location` | Provider lookup and owned address enrichment. | 07 `test_pr07_*` |
-| POST `/api/trips/{trip_id}/convert-ec` | `trip_convert_ec` | `update_trips.use_official_energy` / V | Fetches official energy, then updates owned record if usable. | 07 `test_pr07_*` |
-| POST `/api/trips/{trip_id}/revert-ec` | `trip_revert_ec` | `update_trips.revert_official_energy` / V | Reverts owned trip to Mate estimates. | 07 `test_pr07_*` |
-| POST `/api/trips/{trip_id}/calc-elevation` | `trip_calc_elevation` | `update_trips.calc_elevation` / V | Enriches owned trip through the native elevation gate. | 07 `test_elevation_enrich.py` |
+| POST `/api/trips/{trip_id}/places` | `trip_look_up_places` | `update_trips.lookup_places` / V + `location` | Provider lookup and owned address enrichment. | 07 `test_pr07_writes.py` |
+| POST `/api/trips/{trip_id}/convert-ec` | `trip_convert_ec` | `update_trips.use_official_energy` / V | Browser may fetch energy. MCP applies only a stable stored sample for this trip. | 07 `test_pr07_writes.py` |
+| POST `/api/trips/{trip_id}/revert-ec` | `trip_revert_ec` | `update_trips.revert_official_energy` / V | Reverts owned trip to Mate estimates. | 07 `test_pr07_writes.py` |
+| POST `/api/trips/{trip_id}/calc-elevation` | `trip_calc_elevation` | `update_trips.calc_elevation` / V | Requires location and the native elevation gate. | 07 `test_elevation_enrich.py` |
 | GET `/api/trips/merge-preview` | `trips_merge_preview` | `update_trips.merge_preview` / V | Verifies both records; no merge. | 07 `test_trip_merge.py` |
 | GET `/api/trips/merge-route.svg` | `trips_merge_route_svg` | R around `update_trips.merge_preview` / V + `location` | Geometry for same pair, no merge. | 07 `test_trip_merge.py` |
 | POST `/api/trips/merge` | `trips_merge` | `update_trips.merge` / V | Merges compatible same-car records, default confirmation. | 07 `test_trip_merge.py` |
 | POST `/api/trips/unmerge` | `trips_unmerge` | `update_trips.unmerge` / V | Restores children of owned merged trip. | 07 `test_trip_merge.py` |
-| DELETE `/trips/{trip_id}` | `delete_trip` | `update_trips.delete` / V | Owned deletion, default confirmation. | 07 `test_pr07_*` |
-| POST `/api/charges/{charge_id}/note` | `set_charge_note` | `update_charges.metadata` / V | Stores notes for owned charge. | 07 `test_pr07_*` |
+| DELETE `/trips/{trip_id}` | `delete_trip` | `update_trips.delete` / V | Owned deletion, default confirmation. | 07 `test_pr07_writes.py` |
+| POST `/api/charges/{charge_id}/note` | `set_charge_note` | `update_charges.metadata` / V | Stores notes for owned charge. | 07 `test_pr07_writes.py` |
 | POST `/api/charges/manual` | `add_manual_charge_api` | `update_charges.add_manual` / V | Creates validated manual record. | 07 `test_charge_manual_edit.py` |
 | POST `/api/charges/{charge_id}/edit` | `edit_manual_charge_api` | `update_charges.edit_manual` / V | Validates and edits owned manual charge. | 07 `test_charge_manual_edit.py` |
-| POST `/api/charges/{charge_id}/times` | `reconstructed_charge_times_api` | `update_charges.fix_times` / V | Adjusts inferred start/end with native duration bounds. | 07 `test_pr07_*` |
-| POST `/api/charges/{charge_id}/place` | `set_charge_place` | `update_charges.set_place` / V | Applies existing named place, preserves native price rules. | 07 `test_charge_location_manual_name_gate.py` |
-| POST `/api/charges/{charge_id}/type` | `set_charge_type` | `update_charges.set_type` / V | Applies classification and native pricing cascade. | 07 `test_pr07_*` |
-| POST `/api/charges/{charge_id}/cost` | `set_charge_cost` | `update_charges.set_cost` / V | Overrides or restores automatic charge cost. | 07 `test_pr07_*` |
+| POST `/api/charges/{charge_id}/times` | `reconstructed_charge_times_api` | `update_charges.fix_times` / V | Adjusts inferred start/end with native duration bounds. | 07 `test_pr07_writes.py` |
+| POST `/api/charges/{charge_id}/place` | `set_charge_place` | `update_charges.set_place` / V | Requires location and preserves native price rules. | 07 `test_charge_location_manual_name_gate.py` |
+| POST `/api/charges/{charge_id}/type` | `set_charge_type` | `update_charges.set_type` / V | Applies classification and native pricing cascade. | 07 `test_pr07_writes.py` |
+| POST `/api/charges/{charge_id}/cost` | `set_charge_cost` | `update_charges.set_cost` / V | Overrides or restores automatic charge cost. | 07 `test_pr07_writes.py` |
 | POST `/api/charges/{charge_id}/gross-kwh` | `set_charge_gross_kwh` | `update_charges.set_gross_kwh` / V | Overrides billed energy, not measured net energy. | 07 `test_billed_energy.py` |
-| POST `/api/charges/{charge_id}/solar-kwh` | `set_charge_solar_kwh` | `update_charges.set_solar_kwh` / V | Changes solar split on owned record. | 07 `test_pr07_*` |
-| POST `/api/charges/{charge_id}/free` | `set_charge_free` | `update_charges.set_free` / V | Explicit free status remains distinct from unpriced. | 07 `test_pr07_*` |
-| POST `/api/charges/{charge_id}/address` | `charge_look_up_address` | `update_charges.lookup_address` / V + `location` | Looks up location and enriches owned charge. | 07 `test_pr07_*` |
+| POST `/api/charges/{charge_id}/solar-kwh` | `set_charge_solar_kwh` | `update_charges.set_solar_kwh` / V | Changes solar split on owned record. | 07 `test_pr07_writes.py` |
+| POST `/api/charges/{charge_id}/free` | `set_charge_free` | `update_charges.set_free` / V | Explicit free status remains distinct from unpriced. | 07 `test_pr07_writes.py` |
+| POST `/api/charges/{charge_id}/address` | `charge_look_up_address` | `update_charges.lookup_address` / V + `location` | Looks up location and enriches owned charge. | 07 `test_pr07_writes.py` |
 | POST `/api/charges/{charge_id}/locate` | `relocate_charge` | `update_charges.relocate` / V + `location` | Looks up candidate locations before application. | 07 `test_charge_relocate.py` |
 | POST `/api/charges/{charge_id}/locate/confirm` | `confirm_charge_location` | `update_charges.relocate_confirm` / V + `location` | Applies selected candidate to owned charge. | 07 `test_charge_relocate.py` |
 | GET `/api/charges/{charge_id}/locate/cancel` | `cancel_charge_location` | `update_charges.relocate_cancel` / V | Leaves saved location unchanged. | 07 `test_charge_relocate.py` |
@@ -90,7 +90,7 @@ Identifiers in the second column are the exact `web/main.py` handler names; look
 | GET `/api/charges/merge-preview` | `charges_merge_preview` | `update_charges.merge_preview` / V | Calculates the effect for both owned records. | 07 `test_charge_merge_guards.py` |
 | POST `/api/charges/merge` | `charges_merge` | `update_charges.merge` / V | Applies same-car merge with confirmation. | 07 `test_charge_merge_guards.py` |
 | POST `/api/charges/unmerge` | `charges_unmerge` | `update_charges.unmerge` / V | Restores merged charge parts. | 07 `test_charge_merge_guards.py` |
-| DELETE `/api/charges/{charge_id}` | `delete_charge` | `update_charges.delete` / V | Owned deletion with confirmation. | 07 `test_pr07_*` |
+| DELETE `/api/charges/{charge_id}` | `delete_charge` | `update_charges.delete` / V | Owned deletion with confirmation. | 07 `test_pr07_writes.py` |
 | POST `/api/charges/import` | `charges_import_api` | `update_charges.import_csv` / V | Preview, disambiguation, atomic application; confirmation on real import. | 07 `test_charge_import.py` |
 
 | GET `/statistics` | `statistics` | `get_statistics.summary` / V | Native period totals. | 04 `test_pr04_*` |
@@ -114,14 +114,14 @@ Identifiers in the second column are the exact `web/main.py` handler names; look
 | POST `/api/fuel/delete` | `fuel_delete` | `update_fuel.delete` / V | Deletes owned purchase with confirmation. | 07 `test_refuels_belong_to_one_car.py` |
 | POST `/api/fuel/detected/confirm` | `fuel_detected_confirm` | `update_fuel.confirm_detected` / V | Converts owned observation to purchase using native validation. | 07 `test_refuels_belong_to_one_car.py` |
 | POST `/api/fuel/detected/dismiss` | `fuel_detected_dismiss` | `update_fuel.dismiss_detected` / V | Marks owned observation dismissed. | 07 `test_refuels_belong_to_one_car.py` |
-| POST `/api/fuel/{purchase_id}/auto-note` | `fuel_generate_auto_note` | `update_fuel.auto_note` / V | Saves generated note for owned purchase; project under text scope. | 07 `test_pr07_*` |
+| POST `/api/fuel/{purchase_id}/auto-note` | `fuel_generate_auto_note` | `update_fuel.auto_note` / V | Requires location to generate a note for the owned purchase. Returns no text. | 07 `test_pr07_writes.py` |
 | GET `/maintenance` | `maintenance_page` | `get_maintenance.due`, `get_maintenance.history`, `get_maintenance.tyres` / V | Computes service and tyre records for the selected vehicle. | 04 `test_the_maintenance_baseline_is_the_picked_cars.py` |
-| POST `/api/maintenance/log` | `maintenance_log` | `update_maintenance.log` / V | Adds service log to owned vehicle. | 07 `test_pr07_*` |
-| POST `/api/maintenance/unlog` | `maintenance_unlog` | `update_maintenance.unlog` / V | Removes matching service log for owned vehicle. | 07 `test_pr07_*` |
-| POST `/api/maintenance/event` | `maintenance_event` | `update_maintenance.add_event` / V | Adds maintenance or tyre event. | 07 `test_pr07_*` |
-| POST `/api/maintenance/event/delete` | `maintenance_event_delete` | `update_maintenance.delete_event` / V | Deletes owned event with confirmation. | 07 `test_pr07_*` |
+| POST `/api/maintenance/log` | `maintenance_log` | `update_maintenance.log` / V | Adds service log to owned vehicle. | 07 `test_pr07_writes.py` |
+| POST `/api/maintenance/unlog` | `maintenance_unlog` | `update_maintenance.unlog` / V | Removes matching service log for owned vehicle. | 07 `test_pr07_writes.py` |
+| POST `/api/maintenance/event` | `maintenance_event` | `update_maintenance.add_event` / V | Adds maintenance or tyre event. | 07 `test_pr07_writes.py` |
+| POST `/api/maintenance/event/delete` | `maintenance_event_delete` | `update_maintenance.delete_event` / V | Deletes owned event with confirmation. | 07 `test_pr07_writes.py` |
 | POST `/api/maintenance/visit` | `maintenance_visit` | `update_maintenance.add_visit` / V | Groups service items in one visit. | 07 `test_a_service_visit_logs_many_items_at_once.py` |
-| POST `/api/maintenance/tyre-prior` | `maintenance_tyre_prior` | `update_maintenance.set_tyre_prior_km` / V | Stores pre-Mate season wear. | 07 `test_pr07_*` |
+| POST `/api/maintenance/tyre-prior` | `maintenance_tyre_prior` | `update_maintenance.set_tyre_prior_km` / V | Stores pre-Mate season wear. | 07 `test_pr07_writes.py` |
 | POST `/api/maintenance/baseline` | `maintenance_baseline` | `update_maintenance.set_baseline` / V | Writes vehicle-specific baseline. | 07 `test_the_maintenance_baseline_is_the_picked_cars.py` |
 | GET `/scheduling` | `scheduling_page` | R around `get_schedules.charge_plan`, `charge_schedule`, `climate_schedule` / V | Only VIN-specific stored observations. No complete list or fingerprint from partial data. | 05 `test_pr05_*` |
 | GET `/api/charge-plan` | `get_charge_plan` | `get_schedules.charge_plan` / V | Only VIN-specific stored observations. No complete list or fingerprint from partial data. | 05 `test_a_t03_reads_its_charge_plan_back.py` |
@@ -361,6 +361,8 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 | `web/command_client.py:LeapmotorSession.get_charge_plan`, `get_charge_schedule`, `get_climate_schedule`, `get_prepare_car_schedule` | 05 | Browser only. MCP reads never invoke these helpers. |
 | `web/ha_client.py:_fetch_states`, `list_entities` and `web/charger_locator.py:find_nearby` | 05 | Coordinator assigns optional failure reporting to PR 05. No new dependency. Keep the existing defaults for native callers. |
 | `web/main.py:_wallbox_sessions_grouped`, `_wallbox_totals`; `web/db_reader.py:get_ready_automation_config`; `web/ha_client.py:get_history`, `get_live` | 05 | Scoped snapshot/integration read boundaries. Do not edit provider-setting or schedule-write primitives here. |
+| `web/db_reader.py:_conn_rw`, `_RecordWriter`, `record_transaction`, `record_group`, `patch_trip_metadata`, `confirm_fuel_detected`, `apply_ec_trip_energy` | 07 | Check vehicle ownership and group membership inside the same writer as the mutation. Release the writer before explicit place lookups update the shared cache. Browser and MCP patches preserve omitted fields. See `test_pr07_writes.py`. |
+| `web/charge_import.py:parse_charge_csv`, `web/db_reader.py:charge_import_plan`, `apply_charge_import`, `import_charge_row` | 07 | Browser and MCP share parsing and matching. MCP binds confirmation to the planned changes, skips ambiguous matches and returns counts without CSV content. See `test_pr07_writes.py`. |
 | `web/db_reader.py:save_trip_note`, `save_charge_note`, `add_manual_charge`, `update_manual_charge`, `delete_trip`, `delete_charge`, `merge_trips`, `unmerge_trip`, `merge_charges`, `unmerge_charges`, `set_charge_cost`, `set_charge_free`, `set_charge_gross_kwh`, `set_charge_solar_kwh`, `set_charge_location_name`, `set_charge_location_url`, `update_fuel_purchase`, `delete_fuel_purchase` | 07 | Record writes including ownership, full merge effects, and typed clear-vs-omit. Pricing computation is read/reused, not changed. |
 | `web/maintenance.py:add_log`, `delete_log`, `add_event`, `delete_event`, `add_visit`, `set_tyre_prior_km`, `set_baseline` | 07 | Per-vehicle maintenance mutation with explicit target and existing validation. |
 | `web/db_reader.py:save_cost_modes`, `save_cost_config`, `update_charge_price`, `save_dynamic_price_entity_for`, `save_custom_kwh_entity_for`, `save_charging_place`; `web/main.py:_get_wallbox_profiles`, `_set_wallbox_profiles` | 08 | Typed price and integration configuration boundaries, preserving Mate's computation and validated destinations. |

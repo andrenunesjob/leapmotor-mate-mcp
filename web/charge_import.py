@@ -8,6 +8,7 @@ from datetime import date as _date
 from datetime import datetime, timezone
 import csv
 import io
+import math
 
 # The template columns, in order. `date` + `energy_kwh` are required; the rest are optional. New optional
 # columns go at the END so existing files/positions never shift.
@@ -209,7 +210,7 @@ def parse_charge_csv(text: str, *, tz, today=None):
             except ValueError:
                 errors.append(f"line {i}: cost '{cost_s}' is not a number")
                 continue
-            if cost < 0:
+            if not math.isfinite(cost) or cost < 0:
                 errors.append(f"line {i}: cost cannot be negative")
                 continue
 

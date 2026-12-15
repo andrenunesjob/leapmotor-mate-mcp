@@ -1071,7 +1071,41 @@ def _selected_or_first(db) -> Optional[int]:
     return row["id"] if row else None
 
 
+class _RecordWriter(_SharedRead):
+    """Nested readers and writers borrow the transaction. Only its owner commits."""
+
+    def commit(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@contextlib.contextmanager
+def record_transaction():
+    """Hold ownership checks and the corresponding native writes in one SQLite transaction."""
+    existing = getattr(_read_connections, 'snapshot', None)
+    if isinstance(existing, _RecordWriter):
+        yield existing
+        return
+    if existing is not None:
+        raise RuntimeError('cannot write inside a history snapshot')
+    with contextlib.closing(_conn_rw()) as conn, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        _read_connections.snapshot = _RecordWriter(conn)
+        try:
+            yield _read_connections.snapshot
+        finally:
+            del _read_connections.snapshot
+
+
 def _conn_rw() -> sqlite3.Connection:
+    writer = getattr(_read_connections, 'snapshot', None)
+    if isinstance(writer, _RecordWriter):
+        return writer
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
@@ -2822,7 +2856,8 @@ def set_charge_gross_kwh(charge_id: int, gross_kwh: Optional[float]) -> dict:
     (see set_charge_cost's docstring for the 500 that bare truthiness check used to cause)."""
     with _conn_rw() as db:
         # The value, its scope and all affected costs must describe the same edit.
-        db.execute("BEGIN IMMEDIATE")
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM charges WHERE id=?", (charge_id,)).fetchone()
         if not row or row["location_type"] not in CHARGE_TYPES:
             return dict(row) if row else {}
@@ -3084,6 +3119,34 @@ TRIP_CLASSES = ("business", "private")
 TRIP_LOG_TEXT_MAX = 200           # purpose / business partner: a line, not a note
 
 
+def record_group(db, table, record_id, vehicle_id):
+    """Return the owned root and every piece, rejecting broken or mixed-vehicle groups."""
+    if table not in ("trips", "charges"):
+        raise ValueError("unknown history table")
+    row = db.execute(f"SELECT * FROM {table} WHERE id=? AND vehicle_id=?",
+                     (record_id, vehicle_id)).fetchone()
+    if not row:
+        return []
+    parent = row["merged_into_id"] or record_id
+    rows = db.execute(f"SELECT * FROM {table} WHERE id=? OR merged_into_id=? "
+                      "ORDER BY merged_into_id IS NOT NULL, id", (parent, parent)).fetchall()
+    if (not rows or rows[0]["id"] != parent or rows[0]["merged_into_id"] is not None
+            or any(r["vehicle_id"] != vehicle_id for r in rows)):
+        return []
+    return [dict(r) for r in rows]
+
+
+def patch_trip_metadata(trip_id, patch):
+    with record_transaction() as db:
+        group = record_group(db, "trips", trip_id, _current_vehicle_id())
+        if not group:
+            return False
+        root = group[0]
+        names = ("note", "drive_mode", "one_pedal", "classification", "purpose", "business_partner")
+        save_trip_note(root["id"], **{key: patch.get(key, root[key]) for key in names})
+        return True
+
+
 def save_trip_note(trip_id: int, note: str,
                    drive_mode: Optional[str] = None,
                    one_pedal: Optional[int] = None,
@@ -3116,55 +3179,53 @@ def update_charge_price(key: str, value: float) -> None:
     set_setting(key, str(value))
 
 
+def charge_import_plan(db, rows, vehicle_id):
+    """Match against one pre-import snapshot. Ties and competing claims are ambiguous."""
+    from collections import Counter
+
+    matches = []
+    claims = Counter()
+    seen = set()
+    for row in rows:
+        possible = db.execute(
+            "SELECT *, ABS(julianday(started_at) - julianday(?)) AS delta FROM charges "
+            "WHERE vehicle_id=? AND delta<=? AND ABS(energy_added_kwh - ?)<=? ORDER BY delta,id LIMIT 2",
+            (row["started_at"], vehicle_id, _IMPORT_MATCH_DAYS, row["energy_kwh"], _IMPORT_MATCH_KWH)
+        ).fetchall()
+        if not possible:
+            key = row["started_at"], row["energy_kwh"]
+            matches.append(("unchanged" if key in seen else "added", row, None))
+            seen.add(key)
+            continue
+        match = dict(possible[0])
+        if len(possible) == 2 and abs(possible[1]["delta"] - match["delta"]) < 1e-9:
+            matches.append(("rejected", row, None))
+            continue
+        claims[match["id"]] += 1
+        odo = row.get("odometer_km")
+        update = odo is not None and "odometer_km" in match and match["odometer_km"] != odo
+        matches.append(("filled" if update else "unchanged", row, match))
+
+    return [("rejected" if match and claims[match["id"]] > 1 else kind, row, match)
+            for kind, row, match in matches]
+
+
+def apply_charge_import(db, plan, vehicle_id):
+    """Only the odometer can replace an existing observation."""
+    for kind, row, match in plan:
+        if kind == "added":
+            add_manual_charge(**row)
+        elif kind == "filled":
+            db.execute("UPDATE charges SET odometer_km=? WHERE id=? AND vehicle_id=?",
+                       (row["odometer_km"], match["id"], vehicle_id))
+
+
 def import_charge_row(row: dict) -> str:
-    """One CSV line into the database — FILLING IN the session it matches, or adding it (#237).
-
-    Until now the importer only ever inserted. Re-importing a file therefore doubled the archive
-    silently: 152 charges became 304, and the money with them. Nobody had reported it because
-    nobody had a reason to import twice — until the odometer column gave them one. Someone who has
-    already typed in a year of history must be able to add the kilometres to it without deleting
-    anything first; asking them to wipe 152 rows by hand, in the right order, to repair a defect of
-    ours was never a serious answer.
-
-    A match is the same instant (within a minute — a file that came out of Mate's own export
-    round-trips exactly, one typed by hand may not) AND the same energy to within 0.05 kWh. Both,
-    because either alone is a coincidence waiting to happen.
-
-    ⚠️ Declared, and deliberately narrow: **a matched row updates the odometer and nothing else.**
-    Not the cost, not the type, not the SoC. Mate may have computed those from a real charging
-    curve, and a re-import that quietly overwrote them would be a fresh way to lose data — the very
-    thing this function exists to avoid. Correcting a price is what the charge's own edit form is
-    for.
-
-    Returns 'filled', 'added' or 'unchanged'.
-    """
-    started_at, energy = row.get("started_at"), row.get("energy_kwh")
-    odo = row.get("odometer_km")
-    db = _conn_rw()
-    try:
-        try:
-            match = db.execute(
-                "SELECT id FROM charges "
-                " WHERE vehicle_id = COALESCE(?, vehicle_id) "
-                "   AND ABS(julianday(started_at) - julianday(?)) <= ? "
-                "   AND energy_added_kwh IS NOT NULL AND ABS(energy_added_kwh - ?) <= ? "
-                " ORDER BY ABS(julianday(started_at) - julianday(?)) LIMIT 1",
-                (_current_vehicle_id(), started_at, _IMPORT_MATCH_DAYS,
-                 energy, _IMPORT_MATCH_KWH, started_at)).fetchone()
-        except sqlite3.Error:
-            match = None
-        if match is not None:
-            if odo is None or not _charges_have_odometer(db):
-                return "unchanged"
-            db.execute("UPDATE charges SET odometer_km = ? WHERE id = ?", (odo, match["id"]))
-            db.commit()
-            return "filled"
-    finally:
-        db.close()
-    add_manual_charge(started_at, energy, row.get("cost"), row.get("charge_type", "AC"),
-                      ended_at=row.get("ended_at"), start_soc=row.get("start_soc"),
-                      end_soc=row.get("end_soc"), odometer_km=odo)
-    return "added"
+    with record_transaction() as db:
+        vid = _selected_or_first(db)
+        plan = charge_import_plan(db, [row], vid)
+        apply_charge_import(db, plan, vid)
+        return plan[0][0]
 
 
 def add_manual_charge(started_at: str, energy_kwh: float, cost: Optional[float] = None,
@@ -4071,31 +4132,18 @@ def confirm_fuel_detected(det_id: int, liters: Optional[float] = None,
 
     The refuel is filed at the detection's OWN instant, not "now" — which is also why its residual
     is exact where a hand-typed one can only be as good as the time typed."""
-    db = _conn_rw()
-    try:
+    with record_transaction() as db:
         _ensure_fuel_detected(db)
         row = db.execute("SELECT * FROM fuel_detected WHERE id = ? AND status = 'pending'",
                          (int(det_id),)).fetchone()
-    except sqlite3.Error:
-        return None
-    finally:
-        db.close()
-    if row is None:
-        return None
-    n_liters = float(liters) if liters else float(row["liters"])
-    pid = add_fuel_purchase(row["ts"], n_liters, price_per_l=price_per_l,
-                            total_cost=total_cost, note=note,
-                            fuel_before_pct=row["fuel_before_pct"],
-                            # ⚠️ l'auto del RILEVAMENTO, non quella nella barra: fra due secondi
-                            # la riga qui sotto viene cancellata e nessuno saprà più di chi era.
-                            vehicle_id=row["vehicle_id"])
-    db = _conn_rw()
-    try:
-        db.execute("DELETE FROM fuel_detected WHERE id = ?", (int(det_id),))
-        db.commit()
-    finally:
-        db.close()
-    return pid
+        if row is None:
+            return None
+        pid = add_fuel_purchase(row["ts"], float(liters or row["liters"]), price_per_l=price_per_l,
+                                total_cost=total_cost, note=note,
+                                fuel_before_pct=row["fuel_before_pct"], vehicle_id=row["vehicle_id"])
+        if db.execute("DELETE FROM fuel_detected WHERE id = ?", (int(det_id),)).rowcount != 1:
+            raise sqlite3.IntegrityError("refuel was not consumed")
+        return pid
 
 
 def dismiss_fuel_detected(det_id: int) -> bool:
@@ -5156,15 +5204,15 @@ def store_trip_ec(trip_id: int, ec: Optional[dict], distance_km, apply_energy: b
     db.commit()
 
 
-def apply_ec_trip_energy() -> int:
+def apply_ec_trip_energy(trip_id: Optional[int] = None) -> int:
     """Flag ON: make EC the energy for every trip that has EC data (backing up SoC first)."""
     db = _conn_rw()
     cur = db.execute(
         """UPDATE trips SET efficiency_soc = COALESCE(efficiency_soc, efficiency_kwh_100km),
                efficiency_kwh_100km = ROUND(ec_kwh / distance_km * 100, 1)
-           WHERE ec_kwh IS NOT NULL AND ec_stable = 1 AND distance_km > 0
+           WHERE ec_kwh IS NOT NULL AND ec_stable = 1 AND distance_km > 0 AND id=COALESCE(?, id)
              AND NOT (fuel_start_pct IS NOT NULL AND fuel_end_pct IS NOT NULL
-                      AND fuel_start_pct - fuel_end_pct > ?)""", (_REEV_FUEL_MIN_DROP,))
+                      AND fuel_start_pct - fuel_end_pct > ?)""", (trip_id, _REEV_FUEL_MIN_DROP))
     db.commit()
     return cur.rowcount
 
@@ -5870,7 +5918,7 @@ def get_merge_chains(gap_min: int = TRIP_MERGE_GAP_DEFAULT, day=None) -> list[li
     return chains
 
 
-def merge_trips(parent_id: int, child_id: int, gap_min: int = TRIP_MERGE_GAP_DEFAULT) -> dict:
+def merge_trips(parent_id: int, child_id: int, gap_min: int = TRIP_MERGE_GAP_DEFAULT, *, preview=False) -> dict:
     """Merge child into parent (the earlier of the two becomes the parent). Re-validates the
     eligibility server-side. Reversible: only sets merged_into_id, nothing is overwritten."""
     db = _conn_rw()
@@ -5903,6 +5951,8 @@ def merge_trips(parent_id: int, child_id: int, gap_min: int = TRIP_MERGE_GAP_DEF
             and b["start_soc"] > a_grp["end_soc"]):
         return {"ok": False, "error": "soc_rose_charge_in_gap"}
     # absorb B and any of B's own children into A (flatten the chain so all point to A)
+    if preview:
+        return {"ok": True, "parent_id": a["id"]}
     db.execute("UPDATE trips SET merged_into_id=? WHERE id=? OR merged_into_id=?",
                (a["id"], b["id"], b["id"]))
     db.commit()
@@ -5943,7 +5993,7 @@ CHARGE_MERGE_GAP_DEFAULT = 30
 _CHARGE_MERGE_SOC_TOLERANCE = 2.0
 
 
-def merge_charges(parent_id: int, child_id: int, gap_min: int = CHARGE_MERGE_GAP_DEFAULT) -> dict:
+def merge_charges(parent_id: int, child_id: int, gap_min: int = CHARGE_MERGE_GAP_DEFAULT, *, preview=False) -> dict:
     """Join two charge rows the car split by declaring the cable gone on a pause.
 
     Reversible: only merged_into_id is written, so unmerge brings the originals back untouched.
@@ -5998,6 +6048,8 @@ def merge_charges(parent_id: int, child_id: int, gap_min: int = CHARGE_MERGE_GAP
             and b["start_soc"] < a_grp["end_soc"] - _CHARGE_MERGE_SOC_TOLERANCE):
         return {"ok": False, "error": "drove_in_gap"}
     # absorb B and any of B's own children into A, so every piece points at the parent
+    if preview:
+        return {"ok": True, "parent_id": a["id"]}
     db.execute("UPDATE charges SET merged_into_id=? WHERE id=? OR merged_into_id=?",
                (a["id"], b["id"], b["id"]))
     db.commit()
