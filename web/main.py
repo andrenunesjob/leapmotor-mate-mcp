@@ -2416,7 +2416,7 @@ def _research_export_worker():
         _research_export_lock.release()
 
 
-def _build_research_export():
+def _build_research_export(*, local_only=False, logbook=None):
     """BetaTester only: build an ENCRYPTED bundle (redacted raw-signal history + logbook + trips)
     for the tester to attach to a beta issue. GPS is stripped; the bundle is sealed to our public
     key so only the maintainer's private key can open it."""
@@ -2434,7 +2434,8 @@ def _build_research_export():
         checkpoint = now
 
     rows = research.redact_signal_rows(db_reader.get_raw_signal_rows())
-    logbook = db_reader.get_logbook(limit=1000000)
+    if logbook is None:
+        logbook = db_reader.get_logbook(limit=1000000)
     mark("signals_and_logbook")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -2525,7 +2526,7 @@ def _build_research_export():
         # hiccup must not fail the export.
         cloud = None
         try:
-            cloud = command_client.get_consumption_probe_raw()
+            cloud = None if local_only else command_client.get_consumption_probe_raw()
         except Exception:  # noqa: BLE001
             cloud = None
         if cloud:
@@ -2571,7 +2572,7 @@ def _build_research_export():
         # reason left to send anything less than all of it.
         try:
             try:
-                _fresh = command_client.get_fresh_signals()
+                _fresh = None if local_only else command_client.get_fresh_signals()
             except Exception:  # noqa: BLE001 — the car may be asleep; the rest of the report stands
                 _fresh = None
             z.writestr("diagnostics.txt", diagnostics.build_bundle(MATE_VERSION, signals=_fresh))
@@ -5339,13 +5340,7 @@ async def set_operation_pin(request: Request):
     return Response(status_code=204, headers={"HX-Refresh": "true"})
 
 
-@app.post("/api/account/logout")
-async def account_logout(request: Request):
-    """Sign out of the Leapmotor account so a different one can be linked, WITHOUT touching
-    any data: trips, charges, positions and the shared app certificate are all left intact.
-    Only the stored login is cleared and the setup wizard re-opened. The poller notices the
-    credential change and restarts itself to re-authenticate as the new account (run.sh →
-    container restart); history is keyed by VIN, so the same car's records carry over."""
+def logout_account():
     db_reader.set_setting("leapmotor_user", "")
     db_reader.set_secret("leapmotor_pass", "")
     for v in db_reader.get_vehicles():
@@ -5353,9 +5348,33 @@ async def account_logout(request: Request):
     db_reader.set_secret("leapmotor_pin", "")    # one still waiting for its car
     db_reader.set_setting("setup_complete", "0")
     command_client._session._reset()          # drop the web command session too
+
+
+@app.post("/api/account/logout")
+async def account_logout(request: Request):
+    """Sign out of the Leapmotor account so a different one can be linked, WITHOUT touching
+    any data: trips, charges, positions and the shared app certificate are all left intact.
+    Only the stored login is cleared and the setup wizard re-opened. The poller notices the
+    credential change and restarts itself to re-authenticate as the new account (run.sh →
+    container restart); history is keyed by VIN, so the same car's records carry over."""
+    logout_account()
     resp = Response(status_code=204)
     resp.headers["HX-Redirect"] = request.headers.get("x-ingress-path", "") + "/setup"
     return resp
+
+
+def mark_factory_reset():
+    db_reader.set_setting("factory_reset_pending", "1")
+    db_reader.set_setting("setup_complete", "0")        # gate open immediately; poller wipes the rest
+    command_client._session._reset()
+    # Drop the cached car-picture artifacts (on disk, not in the DB) so the next account starts clean.
+    for p in (_car_picture_pkg_path(), _car_picture_cache_path()):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    _car_image_memo.clear()
+    car_image.clear_cache()
 
 
 @app.post("/api/account/factory-reset")
@@ -5371,17 +5390,7 @@ async def account_factory_reset(request: Request):
     form = await request.form()
     if (form.get("confirm") or "").strip().upper() != "RESET":
         return Response(status_code=400)
-    db_reader.set_setting("factory_reset_pending", "1")
-    db_reader.set_setting("setup_complete", "0")        # gate open immediately; poller wipes the rest
-    command_client._session._reset()
-    # Drop the cached car-picture artifacts (on disk, not in the DB) so the next account starts clean.
-    for p in (_car_picture_pkg_path(), _car_picture_cache_path()):
-        try:
-            os.remove(p)
-        except OSError:
-            pass
-    _car_image_memo.clear()
-    car_image.clear_cache()
+    mark_factory_reset()
     _restart_container()        # exit 42 → run.sh relaunches poller + web; poller wipes on startup
     resp = Response(status_code=204)
     resp.headers["HX-Redirect"] = request.headers.get("x-ingress-path", "") + "/setup"

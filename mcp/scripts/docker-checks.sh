@@ -243,3 +243,30 @@ for mode in poller-relaunch concurrent-stop; do
     require_fixtures "$target" 1 1
   fi
 done
+
+# Disposable standard-mode Mate. Seed only the scratch mount and keep the real poller waiting for setup.
+target="$name-admin"
+data="$scratch/admin"
+mkdir -p "$data/mcp"
+docker run --rm --network none --user "$fixture_user" -v "$data:/data" --entrypoint sh "$fork" -ec '
+  PYTHONPATH=/app/poller python /app/poller/seed_demo.py
+  python -c "import sqlite3,os
+with sqlite3.connect(os.environ[\"DB_PATH\"]) as db:
+    db.executemany(\"DELETE FROM settings WHERE key=?\", [(k,) for k in (\"demo_mode\",\"leapmotor_user\",\"leapmotor_pass\",\"leapmotor_pin\")])
+    db.execute(\"INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)\", (\"setup_complete\",\"0\"))
+    assert db.execute(\"SELECT count(*) FROM trips\").fetchone()[0] > 0"
+'
+printf 'enabled=true\ncontrol_enabled=true\nallowed_hosts=["127.0.0.1"]\n' > "$data/mcp/config.toml"
+start "$target" "$fork" "$data"
+wait_for client "$target" browser
+(umask 077; in_app "$target" python -m mate_mcp.tokens create --agent admin-fixture --scopes read,admin > "$data-bearers/admin-bearer")
+client "$target" admin-restore
+wait_for client "$target" admin-check-restore
+client "$target" admin-reset
+wait_for client "$target" admin-check-reset
+docker stop -t "$stop_grace" "$target" >/dev/null
+docker logs "$target" > "$scratch/admin.log" 2>&1
+test "$(grep -c 'web reaped pid=.* status=42' "$scratch/admin.log")" = 2
+test "$(grep -c 'web reaped pid=.* status=0' "$scratch/admin.log")" = 1
+require_fixtures "$target" 3 3
+printf 'offline admin: restore and reset completed across exit 42, data verified, original bearer accepted\n'

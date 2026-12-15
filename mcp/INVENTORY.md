@@ -482,3 +482,15 @@ Run `python -m pytest -q mcp/tests/test_pr10_controls.py tests/test_ability_gate
 | `mate_set_wallbox_current` | Bind the configured Home Assistant base, number entity and amp limits. Recheck before calling the number service. |
 
 Run `python -m pytest -q mcp/tests/test_pr11_actions.py tests/test_mqtt_charge_schedule.py tests/test_mqtt_charge_limit.py tests/test_prepare_car_oneshots.py`. Run `bash mcp/scripts/docker-checks.sh` for the network-isolated demo command checks.
+
+## PR 12 administration and exports
+
+The PR 12 rows above are covered by `mcp/tests/test_pr12_admin.py`, the native CSV, research, diagnostics and account tests, and `bash mcp/scripts/docker-checks.sh`. Browser-only presentation, certificate upload and desktop host actions retain their listed exclusions.
+
+| Adapter | Native ownership and verification |
+| --- | --- |
+| `mate_export` | Read the scoped history snapshot and project the trip and charge cards. Reuse `main._csv_safe`. Require location for the selected trip's GPX. Limit both embedded and plain text to 2 MB. |
+| Account and access | `command_client.detect_vehicle`, `main.apply_setup_vehicles`, `main.logout_account`, native PIN and auth setters. Browser logout shares the cleanup function. Test with synthetic secrets and fake detection. |
+| Backup and restart | Mate owns the SQLite snapshot, restore, `main.mark_factory_reset`, demo flag, poller wipe and `main._restart_container`. MCP owns private backup retention, operation status and invalidation. Exercise both exit-42 restarts with disposable data and no network. |
+| Diagnostics and maintenance | Count log levels, project stored signals and read cached update metadata. Confirm `scan_missed_charges` and `charger_locator.backfill_urls_now` against current candidates. |
+| Research | Mate stores notes and encrypts the archive. MCP binds notes to vehicles and passes selected entries to `main._build_research_export` with live probes disabled. Exclude unassigned notes on multi-car installations. |

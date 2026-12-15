@@ -64,8 +64,8 @@ _TOOLS = (
     _tool("prepare_car", "11", "control", "now off", implemented=True, open_world=True),
     _tool("send_destination", "11", "control", implemented=True, open_world=True),
     _tool("set_wallbox_current", "11", "control", implemented=True, open_world=True),
-    _tool("export", "12", "read", "trips_csv charges_csv trip_gpx"),
-    _tool("admin", "12", "admin", "account_link logout set_pin set_web_password backup list_backups restore factory_reset demo_mode missed_charges charger_locator_backfill diagnostics operation_status research_consent research_logbook research_bundle", destructive=True, open_world=True),
+    _tool("export", "12", "read", "trips_csv charges_csv trip_gpx", implemented=True),
+    _tool("admin", "12", "admin", "account_link logout set_pin set_web_password backup list_backups restore factory_reset demo_mode missed_charges charger_locator_backfill diagnostics operation_status research_consent research_logbook research_bundle", destructive=True, open_world=True, implemented=True),
 )
 
 CATALOG = MappingProxyType({tool.name: tool for tool in _TOOLS})
