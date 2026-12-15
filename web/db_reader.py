@@ -1568,6 +1568,22 @@ def set_secret(key: str, value: str) -> None:
     set_setting(key, crypto.encrypt(value or ""))
 
 
+def save_ha_connection(url: str | None, token: str | None) -> None:
+    """Publish a new endpoint and any replacement credential in one commit."""
+    settings = {"wallbox_active_profile": ""}
+    if url is not None:
+        settings["ha_url"] = url
+    if token:
+        settings["ha_token"] = crypto.encrypt(token.strip())
+    save_integration_settings(settings)
+
+
+def save_integration_settings(settings: dict[str, str]) -> None:
+    """Commit a complete integration card, including encrypted credentials, together."""
+    with _conn_rw() as db:
+        db.executemany("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", settings.items())
+
+
 def _pin_key(vin: str) -> str:
     return f"leapmotor_pin_{str(vin).lower()}"
 
@@ -2931,6 +2947,23 @@ def set_charge_free(charge_id: int, free: bool) -> dict:
     return update_charge_type(charge_id, "HOME", cost_manual=False)
 
 
+def pending_home_charges(db, vehicle_id, *, auto: bool):
+    """Candidates for one native Home pricing sweep, before the toggle is saved."""
+    if auto:
+        return db.execute(
+            "SELECT id FROM charges WHERE vehicle_id = COALESCE(?, vehicle_id) "
+            "AND location_type IS NULL AND ended_at IS NOT NULL "
+            "AND COALESCE(reconstructed, 0) = 0 AND COALESCE(ac_energy_kwh, 0) > 0.05",
+            (vehicle_id,)
+        ).fetchall()
+    return db.execute(
+        "SELECT id FROM charges WHERE vehicle_id = COALESCE(?, vehicle_id) "
+        "AND location_type = 'HOME' AND ended_at IS NOT NULL AND cost IS NULL "
+        "AND COALESCE(energy_added_kwh, 0) > 0",
+        (vehicle_id,)
+        ).fetchall()
+
+
 def auto_confirm_home_charges() -> int:
     """Auto-assign HOME to closed, still-untyped charges where the wallbox measured real AC
     energy (opt-in `wallbox_auto_home` setting; idea credit: @hubcasale, PR #47): if YOUR
@@ -2944,12 +2977,7 @@ def auto_confirm_home_charges() -> int:
     try:
         if get_setting("wallbox_auto_home", "0") != "1":
             return 0
-        rows = _get().execute(
-            "SELECT id FROM charges WHERE vehicle_id = COALESCE(?, vehicle_id) "
-            "AND location_type IS NULL AND ended_at IS NOT NULL "
-            "AND COALESCE(reconstructed, 0) = 0 AND COALESCE(ac_energy_kwh, 0) > 0.05",
-            (_current_vehicle_id(),)
-        ).fetchall()
+        rows = pending_home_charges(_get(), _current_vehicle_id(), auto=True)
     except sqlite3.Error:   # fresh install — settings/charges tables not created yet
         return 0
     for r in rows:
@@ -2984,12 +3012,7 @@ def price_default_home_charges() -> int:
             return 0
         if not float(get_charge_prices().get("price_home_kwh") or 0):
             return 0
-        rows = _get().execute(
-            "SELECT id FROM charges WHERE vehicle_id = COALESCE(?, vehicle_id) "
-            "AND location_type = 'HOME' AND ended_at IS NOT NULL AND cost IS NULL "
-            "AND COALESCE(energy_added_kwh, 0) > 0",
-            (_current_vehicle_id(),)
-        ).fetchall()
+        rows = pending_home_charges(_get(), _current_vehicle_id(), auto=False)
     except (sqlite3.Error, TypeError, ValueError):   # fresh install, or no usable price
         return 0
     fatte = 0
