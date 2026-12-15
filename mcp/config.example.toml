@@ -2,7 +2,7 @@ enabled = false
 control_enabled = false
 route = "tailscale"
 allowed_hosts = ["mate.example.ts.net"]
-trusted_proxies = ["127.0.0.1"]
+trusted_proxies = []
 probe = false
 
 [limits]

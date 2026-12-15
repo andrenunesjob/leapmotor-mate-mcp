@@ -1,0 +1,8 @@
+# Install on the host only after choosing the fallback route.
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+ingress:
+  - hostname: mate-access.example.com
+    path: ^/mcp$
+    service: http://127.0.0.1:4000
+  - service: http_status:404

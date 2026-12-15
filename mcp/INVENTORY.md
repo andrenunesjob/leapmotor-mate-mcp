@@ -494,3 +494,9 @@ The PR 12 rows above are covered by `mcp/tests/test_pr12_admin.py`, the native C
 | Backup and restart | Mate owns the SQLite snapshot, restore, `main.mark_factory_reset`, demo flag, poller wipe and `main._restart_container`. MCP owns private backup retention, operation status and invalidation. Exercise both exit-42 restarts with disposable data and no network. |
 | Diagnostics and maintenance | Count log levels, project stored signals and read cached update metadata. Confirm `scan_missed_charges` and `charger_locator.backfill_urls_now` against current candidates. |
 | Research | Mate stores notes and encrypts the archive. MCP binds notes to vehicles and passes selected entries to `main._build_research_export` with live probes disabled. Exclude unassigned notes on multi-car installations. |
+
+## PR 13 release boundary
+
+The fork's HTTP entry checks Host and Origin before the optional Access hook. Only the Cloudflare route retrieves the configured team's public signing keys. The asynchronous refresh publishes a key set for synchronous admission and dispatch checks. The browser, MQTT and poller continue to use their native entry points. No new vehicle operation is registered.
+
+Run `python -m pytest -q mcp/tests/test_pr13_access.py mcp/tests/test_pr13_update.py` for offline key rotation, fallback token policy, switch behavior, schedule persistence and the local Git rehearsal. See the [owner checklist](RELEASE-CHECKLIST.md) for deployment evidence.

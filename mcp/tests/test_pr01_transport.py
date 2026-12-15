@@ -120,7 +120,7 @@ def test_exact_route_and_policy_reload(transport):
     config.write_text('enabled=true\nallowed_hosts=["new.mate.test"]\n[limits]\nrequests_per_minute=2\n')
     assert _post(client, {**headers, "Host": "new.mate.test"}, "tools/list").status_code == 429
     for text in ('enabled="bad-config-fixture"\n', 'enabled=false\nallowed_hosts=["mate.test"]\n',
-                 enabled + 'route="cloudflare"\n[cloudflare]\nteam_domain="team.cloudflareaccess.com"\naudience="test"\n'):
+                 enabled + 'route="cloudflare"\n'):
         config.write_text(text)
         assert _post(client, headers, "tools/list").status_code == 404
         assert client.get("/healthz").text == "browser"
