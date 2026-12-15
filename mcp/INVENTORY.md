@@ -448,3 +448,15 @@ All navigation views require `read` and `location`. Vehicle lookups reject missi
 | `main.reserve_command`, `main.send_to_vehicle`, `command_client.dispatch` | Browser and MCP use one cooldown and synchronous vehicle scope. A call retains its own PIN selection, receipt, refusal and log ID even if the picker changes. | `test_pr09_commands.py`, `test_a_command_goes_to_the_car_you_picked.py` |
 | `mate_mcp.commands.dispatch`, `confirm.CommandResult`, `NewAPIClient._remote_control_raw` | Recheck the target and authority before submission. Link each command outcome to its audit entry. Only the native client performs verification. | `test_pr09_commands.py`, `test_a_setting_waits_for_the_cars_word.py` |
 | `mate_mcp.serve`, `commands.observe_browser`, `commands.history` | The fork records native rows with account evidence. Exclude historical rows without that evidence and ignore log IDs reused after restore. A status read never polls, boosts or sends. | `test_pr09_commands.py`, `test_pr06_migration.py` |
+
+## PR 10 on-demand controls
+
+The catalog supplies the command enum. The capabilities view filters it per vehicle through the same gate used by the command resolver. The T03 maps A/C on to its last active mode. A/C off retains the native full payload.
+
+| Tool | Native mapping |
+| --- | --- |
+| `mate_send_command` | Direct `_COMMANDS` entry. Exclude seat, window and recirculation aliases. Reject hidden preheat off, sentry and charge start/stop actions. |
+| `mate_set_climate` | `set_climate_temp`, `set_fan_level` and the explicit direction of `recirc_toggle` via `set_recirc`. Skip delivery when already at the requested state. |
+| `mate_set_comfort` | `seat_comfort` maps passenger to copilot and off to zero. `set_windows` maps close to zero and open to a positive model stop. |
+
+Run `python -m pytest -q mcp/tests/test_pr10_controls.py tests/test_ability_gated_commands.py tests/test_t03_climate_off_full_payload.py`.
