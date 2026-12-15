@@ -350,7 +350,7 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 
 | Symbol | Exclusive change owner | Contract |
 | --- | --- | --- |
-| `poller/mate_api_runtime/api_v2_bridge.py:NewAPIClient._wire` | Coordinator | Fork web and poller entry points register the optional observer. Desktop has no MCP dependency. Observe only after native acceptance of a complete vehicle list. No change to scheduling or requests. |
+| `poller/mate_api_runtime/api_v2_bridge.py:NewAPIClient._wire` | Shared | Fork web and poller entry points register the optional observer. Desktop has no MCP dependency. Observe only after native acceptance of a complete vehicle list. No change to scheduling or requests. |
 | `web/command_client.py:LeapmotorSession.refresh_membership`, `read_verified_vin` | 01 | Historical helpers excluded from MCP reads. |
 | `web/db_reader.py:polling_summary` | 02 | Optional vehicle filter for MCP. Preserve all-vehicle default for browser diagnostics and shared login counts. |
 | `run.sh`: fork dispatch immediately after `DEMO_ACTIVE` derivation | 01 | Select the fork supervisor only for the fork image; preserve upstream setup, flags, and unchanged standard launch/supervision. |
@@ -359,7 +359,7 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 | `web/command_client.py:LeapmotorSession.get_energy_breakdown`, `get_energy_breakdown_range`, `get_consumption_rank`, `get_cumulative_summary`, `get_plugin_consumption` | 04 | Browser only. MCP reads never invoke these helpers. |
 | `web/main.py:_report_month_bounds`; `web/db_reader.py:list_fuel_purchases`, `list_fuel_detected`, `get_fuel_calendar_month`, `get_fuel_calendar_day`; `web/maintenance.py:compute`, `events_view`, `tyre_seasons` | 04 | Calendar/cost/report readers and non-mutating fuel/tyre observations. PR 07 exclusively owns write functions. |
 | `web/command_client.py:LeapmotorSession.get_charge_plan`, `get_charge_schedule`, `get_climate_schedule`, `get_prepare_car_schedule` | 05 | Browser only. MCP reads never invoke these helpers. |
-| `web/ha_client.py:_fetch_states`, `list_entities` and `web/charger_locator.py:find_nearby` | 05 | Coordinator assigns optional failure reporting to PR 05. No new dependency. Keep the existing defaults for native callers. |
+| `web/ha_client.py:_fetch_states`, `list_entities` and `web/charger_locator.py:find_nearby` | 05 | PR 05 owns optional failure reporting. No new dependency. Keep the existing defaults for native callers. |
 | `web/main.py:_wallbox_sessions_grouped`, `_wallbox_totals`; `web/db_reader.py:get_ready_automation_config`; `web/ha_client.py:get_history`, `get_live` | 05 | Scoped snapshot/integration read boundaries. Do not edit provider-setting or schedule-write primitives here. |
 | `web/db_reader.py:save_trip_note`, `save_charge_note`, `add_manual_charge`, `update_manual_charge`, `delete_trip`, `delete_charge`, `merge_trips`, `unmerge_trip`, `merge_charges`, `unmerge_charges`, `set_charge_cost`, `set_charge_free`, `set_charge_gross_kwh`, `set_charge_solar_kwh`, `set_charge_location_name`, `set_charge_location_url`, `update_fuel_purchase`, `delete_fuel_purchase` | 07 | Record writes including ownership, full merge effects, and typed clear-vs-omit. Pricing computation is read/reused, not changed. |
 | `web/maintenance.py:add_log`, `delete_log`, `add_event`, `delete_event`, `add_visit`, `set_tyre_prior_km`, `set_baseline` | 07 | Per-vehicle maintenance mutation with explicit target and existing validation. |
@@ -373,7 +373,7 @@ The overview, history, stats, vehicle, schedule, settings, and integration journ
 | `web/main.py:setup_submit`, `account_logout`, `account_factory_reset`, `_restart_container`, `demo_enable`, `demo_disable`, `import_database`, `export_database`, `diagnostics_bundle`, `missed_charges_apply`, `backfill_charger_links`, `_csv_response`, `research_logbook_add`, `_build_research_export`, `research_consent_accept` | 12 | Owns needed native administration and export boundaries while preserving secret handling and hard restart semantics. |
 | `web/main.py` remaining state-changing handlers listed above | Owner in its action row | Assignment is by exact handler. Where one form splits multiple effects, all effects' owner is the same. Rendering and unchanged compatibility branches do not confer permission to edit shared symbols. |
 
-If later inspection finds a needed extraction not assigned here, the coordinator assigns one owner and records any dependency before that PR edits it. Calls alone do not confer ownership.
+If later inspection finds a needed extraction not assigned here, the implementer assigns one owner and records any dependency before that PR edits it. Calls alone do not confer ownership.
 
 ## Adapter dependencies verified by PR 01
 

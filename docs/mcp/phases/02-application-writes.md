@@ -1,6 +1,6 @@
 # Phase 2. Application writes
 
-Land the confirmation flow in PR 06 first. PRs 07 and 08 can proceed in parallel once their dependencies land. PR 07 owns charge-record changes. PR 08 owns prices and configuration. Both call `update_charge_type` and the pricing functions, and neither changes them unless the inventory assigns them. Change a Mate symbol only if `mcp/INVENTORY.md` assigns it to your PR. To change one assigned elsewhere, ask the coordinator to add a dependency. [Roles](../DEVELOPMENT-SPEC.md#phases-and-pull-requests) · [Shared operation boundaries](../DEVELOPMENT-SPEC.md#shared-operation-boundaries)
+Land the confirmation flow in PR 06 first. Implement PRs 07 and 08 in order once their dependencies land. PR 07 owns charge-record changes. PR 08 owns prices and configuration. Both call `update_charge_type` and the pricing functions, and neither changes them unless the inventory assigns them. Change a Mate symbol only if `mcp/INVENTORY.md` assigns it to your PR. To change one assigned elsewhere, record the dependency in both plans before editing. [Roles](../DEVELOPMENT-SPEC.md#phases-and-pull-requests) · [Shared operation boundaries](../DEVELOPMENT-SPEC.md#shared-operation-boundaries)
 
 | Landing order | Branch | Depends on | Handoff |
 | --- | --- | --- | --- |

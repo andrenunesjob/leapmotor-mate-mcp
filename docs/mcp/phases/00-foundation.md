@@ -13,7 +13,7 @@ The owner does a short setup first, then PR 01 is agent-run and lands before any
 
 ## PR 01. Contracts, entry point, and CI
 
-- [ ] Register the [tool catalog](../DEVELOPMENT-SPEC.md#tool-catalog) in `mcp/src/mate_mcp/catalog.py`: the 35 tools, their actions, scopes, annotations, owning PR, operation IDs, and default confirmation rules. Only `mate_list_vehicles` is live. Discovery lists a tool once its owning PR sets the tool's `implemented` flag, the one line of `catalog.py` a PR agent may change.
+- [ ] Register the [tool catalog](../DEVELOPMENT-SPEC.md#tool-catalog) in `mcp/src/mate_mcp/catalog.py`: the 35 tools, their actions, scopes, annotations, owning PR, operation IDs, and default confirmation rules. Only `mate_list_vehicles` is live. Discovery lists a tool once its owning PR sets the tool's `implemented` flag.
 - [ ] Implement the [errors and outcomes](../DEVELOPMENT-SPEC.md#errors-and-outcomes) as enums in `mcp/src/mate_mcp/results.py`, with one helper that maps a Mate command receipt to an outcome, including the bridge's `unconfirmed` and the vendored `unknown`. A test lists every receipt value `command_client.py`, `api_v2_bridge.py`, and `b10_commands.py` can return and checks each one maps. Every later PR returns results only through these.
 - [ ] Implement `MATE_MCP_DIR`, `config.toml` loading with reload on change, validation, and both switches from [MCP configuration](../DEVELOPMENT-SPEC.md#mcp-configuration). Ship `mcp/config.example.toml`. A missing or invalid file keeps `/mcp` closed and Mate running.
 - [ ] Write `mcp/INVENTORY.md`: every route, form action, command and MQTT registry entry, feature gate, poller rule, and documented feature, each with an operation ID from the catalog or a disposition, and an owning PR. Group rendering-only routes and aliases. Assign every Mate function that a later PR will change to exactly one owning PR. Add the adapter dependency inventory to the same file.
@@ -52,7 +52,7 @@ Follow `mcp/scripts/probe-grok.md` from PR 01. The production Mate container on 
 - [ ] Call `probe_export` and record whether Grok Bot hands the embedded CSV to the owner.
 - [ ] Store a dummy secret in Grok Bot's vault or a secure secret card and record whether Grok Bot can pass it to `probe_secret` without the value appearing in the chat.
 - [ ] Set `probe = false`, restart the container, and run discovery and `mate_list_vehicles` against the demo data.
-- [ ] Give the coordinator the observed results without credentials or addresses. Report any catalog or size issues.
+- [ ] Record the observed results without credentials or addresses. Report any catalog or size issues.
 
 ### Verification
 
