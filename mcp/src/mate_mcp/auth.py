@@ -1,5 +1,6 @@
 import ipaddress
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -82,12 +83,20 @@ class Credential:
     digest: bytes = field(repr=False)
 
 
+def route_permits(config: Config, principal: Principal) -> bool:
+    if config.route == "tailscale":
+        return True
+    return (principal.elicitation_only and principal.expires_at is not None
+            and principal.expires_at <= time.time() + 90 * 86400)
+
+
 def request_credential(store, config: Config, headers: Headers, peer) -> Credential | None:
     values = headers.getlist("authorization")
     match = _AUTHORIZATION.fullmatch(values[0]) if len(values) == 1 else None
     if match is not None:
         digest = token_digest(match[1])
-        if (principal := authenticate_digest(store, digest)) is not None:
+        principal = authenticate_digest(store, digest)
+        if principal is not None and route_permits(config, principal):
             return Credential(principal, digest)
     audit_auth_failure(store, source_address(config, headers, peer))
     return None

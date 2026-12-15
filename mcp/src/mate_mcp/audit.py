@@ -12,12 +12,12 @@ from .tokens import Principal
 _OPAQUE_TARGET = re.compile(r"v_[a-f0-9]{32}\Z")
 
 
-def audit_auth_failure(store: Store, source_ip: str | None) -> None:
+def audit_auth_failure(store: Store, source_ip: str | None, *, access=False) -> None:
     if source_ip is not None:
         source_ip = str(ipaddress.ip_address(source_ip))
     with store.connect() as db:
         db.execute("INSERT INTO audit (at, source_ip, summary, outcome) VALUES (?, ?, ?, ?)",
-                   (int(time.time()), source_ip, "bearer authentication failed", "unauthorized"))
+                   (int(time.time()), source_ip, "Access authentication failed" if access else "bearer authentication failed", "unauthorized"))
 
 
 def audit_operation(store: Store, principal: Principal, operation: str, outcome: Outcome | Error, *,

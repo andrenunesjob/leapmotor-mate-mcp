@@ -24,6 +24,7 @@ class Principal:
     agent: str
     scopes: frozenset[str]
     elicitation_only: bool
+    expires_at: int | None = None
 
 
 def token_digest(secret: str) -> bytes:
@@ -40,12 +41,13 @@ def authenticate_digest(store: Store, digest: bytes, *, db=None, now: float | No
     now = time.time() if now is None else now
     with (store.connect() if db is None else nullcontext(db)) as db:
         row = db.execute("""
-            SELECT id, agent, scopes, elicitation_only FROM tokens
+            SELECT id, agent, scopes, elicitation_only, expires_at FROM tokens
             WHERE digest = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
         """, (digest, now)).fetchone()
     if row is None:
         return None
-    return Principal(row["id"], row["agent"], frozenset(row["scopes"].split(",")), bool(row["elicitation_only"]))
+    return Principal(row["id"], row["agent"], frozenset(row["scopes"].split(",")), bool(row["elicitation_only"]),
+                     row["expires_at"])
 
 
 def create_token(store: Store, agent: str, scopes: set[str], *, expires_at: int | None = None,

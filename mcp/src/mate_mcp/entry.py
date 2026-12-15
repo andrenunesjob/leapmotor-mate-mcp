@@ -18,8 +18,10 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
 from .admission import Budget, Exchange, Session, post_key
-from .auth import origin_allowed, request_credential, source_address
+from .auth import origin_allowed, request_credential, route_permits, source_address
 from . import confirm
+from .audit import audit_auth_failure
+from .cloudflare import Access
 from .config import ConfigLoader
 from .results import Error, ToolError
 from .server import MateServer, result
@@ -118,7 +120,8 @@ class ForkApp:
         self.confirmation = confirm
         self.loader = ConfigLoader(directory, observe=confirm.RuleGenerations().observe)
         self._store = None
-        self.auth_hooks = tuple(auth_hooks)
+        self.access = Access()
+        self.auth_hooks = (self.access, *auth_hooks)
         self.browser_http = browser_http or web
         self.web = web
         self.lifespan = Starlette(lifespan=self._lifespan)
@@ -194,7 +197,7 @@ class ForkApp:
 
     def _policy(self, headers, peer):
         config = self.loader.read()
-        if (not config.enabled or config.route != "tailscale" or (config.probe and not demo.is_demo())):
+        if (not config.enabled or (config.probe and not demo.is_demo())):
             raise ProtocolError(404)
         if not origin_allowed(config, headers):
             raise ProtocolError(403)
@@ -212,7 +215,7 @@ class ForkApp:
             raise ToolError(Error.FORBIDDEN) from None
         credential = scope["mate_mcp.credential"]
         principal = authenticate_digest(self.store, credential.digest, db=db)
-        if principal is None:
+        if principal is None or not route_permits(config, principal):
             raise ToolError(Error.FORBIDDEN)
         return config, principal
 
@@ -279,7 +282,15 @@ class ForkApp:
             if self.shutdown_started:
                 raise ProtocolError(503)
             headers = Headers(scope=scope)
-            config = self._policy(headers, scope.get("client"))
+            initial = self.loader.read()
+            if initial.enabled and initial.route == "cloudflare" and origin_allowed(initial, headers):
+                await self.access.prepare(initial, headers)
+            try:
+                config = self._policy(headers, scope.get("client"))
+            except ProtocolError as error:
+                if error.status == 403 and initial.route == "cloudflare":
+                    audit_auth_failure(self.store, source_address(initial, headers, scope.get("client")), access=True)
+                raise
             credential = request_credential(self.store, config, headers, scope.get("client"))
             if credential is None:
                 raise ProtocolError(401)
@@ -322,7 +333,8 @@ class ForkApp:
         if self.shutdown_started:
             raise ProtocolError(503)
         config = self._policy(headers, scope.get("client"))
-        if authenticate_digest(self.store, credential.digest) is None:
+        current = authenticate_digest(self.store, credential.digest)
+        if current is None or not route_permits(config, current):
             request_credential(self.store, config, headers, scope.get("client"))
             raise ProtocolError(401)
         initializing = isinstance(body, types.JSONRPCRequest) and body.method == "initialize"

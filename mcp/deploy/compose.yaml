@@ -1,0 +1,17 @@
+services:
+  mate:
+    image: "${MATE_IMAGE_REPOSITORY:?set the private fork image repository}@sha256:${MATE_IMAGE_SHA256:?set the 64 digit manifest digest}"
+    restart: unless-stopped
+    stop_grace_period: 35s
+    ports:
+      - "4000:4000"
+    volumes:
+      - type: bind
+        source: "${MATE_DATA:?set an absolute Unraid data path}"
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      TZ: "${TZ:?set the existing Mate timezone}"
+      MATE_DEMO: "${MATE_DEMO:-0}"
+      MATE_MCP_DIR: /data/mcp
