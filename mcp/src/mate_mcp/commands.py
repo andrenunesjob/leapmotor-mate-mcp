@@ -117,7 +117,7 @@ def history(store, target, command_id=None):
     return items
 
 
-def dispatch(app, scope, principal, operation, vehicle_id, *, native=None, capability=None):
+def dispatch(app, scope, principal, operation, vehicle_id, *, native=None, capability=None, demo_apply=None, satisfied=False):
     """Run inside confirm.run's synchronous work callback after approving this exact operation."""
     import main
 
@@ -126,8 +126,8 @@ def dispatch(app, scope, principal, operation, vehicle_id, *, native=None, capab
         raise NoWrite(Error.INVALID_ARGUMENT)
     standard = op.tool.name == 'mate_send_command'
     if standard:
-        native = main._COMMANDS[op.action]
-        capability = op.action
+        native = native or main._COMMANDS[op.action]
+        capability = capability or op.action
     if not callable(native):
         raise NoWrite(Error.INVALID_ARGUMENT)
     vehicles = Vehicles(app.store)
@@ -176,7 +176,11 @@ def dispatch(app, scope, principal, operation, vehicle_id, *, native=None, capab
             if wait:
                 return complete(Outcome.NOT_SENT, reason='cooldown', retry_in=wait)
         if target.binding == 'demo':
+            if demo_apply:
+                demo_apply(target.vin)
             return complete(Outcome.CONFIRMED, demo=True)
+        if satisfied:
+            return complete(Outcome.CONFIRMED)
         if not db_reader.get_operate_pin(target.vin):
             return complete(Outcome.NOT_SENT, reason='no_pin')
         try:

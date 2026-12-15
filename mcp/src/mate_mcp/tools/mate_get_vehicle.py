@@ -35,7 +35,11 @@ def invoke(app, scope, principal, arguments):
         row, _ = mate.get_vehicle()
         model = (row["car_type"] or "").upper()
         if view == "capabilities":
-            return {"shown": {name: capability_profile.is_shown(target.vin, name, car_type=model)
+            from . import _controls
+            from ..catalog import CATALOG
+
+            available = [a for a in CATALOG["mate_send_command"].actions if _controls.supported(row, a)]
+            return {"commands": available, "shown": {name: capability_profile.is_shown(target.vin, name, car_type=model)
                               for name in capability_profile.FEATURES}}, None
         return {"model": model if re.fullmatch("[A-Z][A-Z0-9-]{0,7}", model) else None,
                 "reev": mate.is_reev_car()}, None
