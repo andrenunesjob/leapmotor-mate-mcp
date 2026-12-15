@@ -381,6 +381,7 @@ class ForkApp:
 
         async def send_checked(event):
             nonlocal sdk_id, status, handshake_accepted
+            delivered = False
             try:
                 self.authorize_context(scope)
             except ToolError:
@@ -401,6 +402,8 @@ class ForkApp:
                     frame = json.loads(line[6:])
                     if "method" not in frame and type(frame.get("id")) in (int, str):
                         exchange.response_seen = str(frame["id"]) == exchange.key
+                        if exchange.response_seen and isinstance(frame.get("result"), dict):
+                            delivered = not frame["result"].get("isError", False)
                         if initializing and exchange.response_seen and sdk_id:
                             negotiated = frame.get("result", {}).get("protocolVersion")
                             if negotiated in SUPPORTED_PROTOCOL_VERSIONS:
@@ -416,6 +419,9 @@ class ForkApp:
                         if type(frame.get("id")) is int:
                             exchange.elicitation_id = frame["id"]
             await send(event)
+            if delivered and exchange.after_response is not None:
+                callback, exchange.after_response = exchange.after_response, None
+                callback()
 
         async def watch_policy():
             while True:
