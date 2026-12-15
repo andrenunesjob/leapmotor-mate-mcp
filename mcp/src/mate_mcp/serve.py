@@ -20,8 +20,8 @@ def main():
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
     from .config import state_dir
+    from main import _KEEP_ALIVE_S, _web_listen_host, app  # Initializes Mate’s API runtime.
     from .entry import ForkApp
-    from main import _KEEP_ALIVE_S, _web_listen_host, app
 
     from .commands import observe_browser
     import command_client

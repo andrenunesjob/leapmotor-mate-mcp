@@ -133,6 +133,14 @@ require_reap() {
   ' "$log"
 }
 
+# Provider fixtures initialize Mate's API runtime and can mask startup import errors.
+standalone="$name-standalone"
+containers+=("$standalone")
+docker run -d --name "$standalone" --network none --tmpfs /data -e MATE_DEMO=1 "$fork" >/dev/null
+wait_for docker exec "$standalone" python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/healthz', timeout=3)"
+docker stop -t "$stop_grace" "$standalone" >/dev/null
+test "$(docker inspect -f '{{.State.ExitCode}}' "$standalone")" = 0
+
 for edition in standard fork; do
   if [[ "$edition" = standard ]]; then image=$base; else image=$fork; fi
   data="$scratch/$edition-browser"
