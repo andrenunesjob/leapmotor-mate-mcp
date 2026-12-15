@@ -1,6 +1,6 @@
 # Phase 3. Vehicle and integration actions
 
-PR 09 creates one command boundary. PR 10 uses it for on-demand vehicle commands. PR 11 uses it for schedules, navigation, and wallbox current. After PR 09 lands, PRs 10 and 11 can proceed in parallel. Change a Mate symbol only if `mcp/INVENTORY.md` assigns it to your PR. To change one assigned elsewhere, ask the coordinator to add a dependency. [Roles](../DEVELOPMENT-SPEC.md#phases-and-pull-requests) · [Vehicle behavior](../DEVELOPMENT-SPEC.md#vehicle-behavior)
+PR 09 creates one command boundary. PR 10 uses it for on-demand vehicle commands. PR 11 uses it for schedules, navigation, and wallbox current. After PR 09 lands, implement PR 10 followed by PR 11. Change a Mate symbol only if `mcp/INVENTORY.md` assigns it to your PR. To change one assigned elsewhere, record the dependency in both plans before editing. [Roles](../DEVELOPMENT-SPEC.md#phases-and-pull-requests) · [Vehicle behavior](../DEVELOPMENT-SPEC.md#vehicle-behavior)
 
 | Landing order | Branch | Depends on | Handoff |
 | --- | --- | --- | --- |

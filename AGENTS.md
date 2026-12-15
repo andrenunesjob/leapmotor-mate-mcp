@@ -1,10 +1,10 @@
 # LeapMotor Mate MCP development
 
-For every development task on the MCP fork, load and apply `pstack:poteto-mode`, `pstack:architect`, and `pstack:blast-radius`. This applies to planning, implementation, review, and upstream integration, including shared Mate code changed for MCP. In Codex, follow the plugin's Codex tool mapping. Report any unavailable skill and the verification it leaves open.
+Work solo. Do not spawn subagents for implementation or review, even when a skill recommends delegation. Use the plugin's Codex tool mapping.
 
-Start with poteto-mode to choose the workflow. Use architect before editing to identify the contract, state owner, and callers. Use blast-radius to check the upstream behavior before relying on it and to verify affected callers after the change, including the browser routes, the poller, and MQTT. Record the design decision and reproducible evidence in the PR. For a documentation-only change, verify the document and any runtime behavior the document relies on.
+Follow the [development specification](docs/mcp/DEVELOPMENT-SPEC.md#phases-and-pull-requests), the relevant phase plan and the [implementation checklist](docs/mcp/WORKFLOW.md). Start with `pstack:poteto-mode` and use `pstack:architect` before editing to identify the contract, state owner and callers. Check upstream assumptions and run affected tests as you build. For documentation changes, verify the document and any runtime claims.
 
-Follow the [development specification](docs/mcp/DEVELOPMENT-SPEC.md) and the phase plan for your PR. Its [Roles](docs/mcp/DEVELOPMENT-SPEC.md#phases-and-pull-requests) section says which files you may change: a PR agent changes only its own tools, tests, inventory rows, and assigned Mate symbols, and reports anything else to the coordinator.
+At the end of the implementation, run `pstack:blast-radius`, `pstack:thermo-nuclear-review` and `pstack:thermo-nuclear-code-quality-review` on the combined changes. Report any unavailable skill and the verification it leaves open.
 
 After any change under `docs/mcp/` or `AGENTS.md`, run `python3 mcp/scripts/check_docs.py .` and fix what it reports.
 
