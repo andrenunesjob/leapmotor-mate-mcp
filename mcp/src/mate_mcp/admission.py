@@ -1,6 +1,7 @@
 """Request admission state; all mutations run in the serving event loop."""
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from mcp.server.streamable_http import GET_STREAM_KEY
@@ -71,6 +72,7 @@ class Exchange:
     cancel: object = None
     start_gate: object = None
     response_seen: bool = False
+    after_response: Callable[[], None] | None = None
     running: bool = False
     worker_finished: bool = False
     http_open: bool = True
