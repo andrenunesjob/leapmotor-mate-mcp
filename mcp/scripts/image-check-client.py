@@ -90,6 +90,31 @@ def provider_policy(headers, data):
     print("offline MCP provider policy: zero cloud requests on allowed and denied calls")
 
 
+def demo_commands(headers, data):
+    events_path = data / "provider-events.jsonl"
+    before = events_path.read_bytes() if events_path.exists() else b""
+
+    def call(number, name, **args):
+        with rpc(headers, "tools/call", {"name": name, "arguments": args}, id=number) as reply:
+            result = rpc_result(reply, "tools/call", id=number)
+            assert not result.get("isError"), name
+            return result["structuredContent"]
+
+    car = call(2, "mate_list_vehicles")["vehicles"][0]["vehicle_id"]
+    request = dict(vehicle_id=car, action="windows_open", percent=20)
+    pending = call(3, "mate_set_comfort", **request)
+    assert pending["outcome"] == "confirmation_required"
+    opened = call(4, "mate_set_comfort", **request, confirmation_token=pending["confirmation_token"])
+    closed = call(5, "mate_set_comfort", action="windows_close", vehicle_id=car)
+    for number, result in enumerate((opened, closed), 6):
+        assert result["vehicle_id"] == car and result["demo"] and result["outcome"] == "confirmed"
+        item = call(number, "mate_get_command_status", vehicle_id=car, command_id=result["command_id"])["items"][0]
+        assert item["command_id"] == result["command_id"] and item["outcome"] == "confirmed"
+    assert (events_path.read_bytes() if events_path.exists() else b"") == before
+    print("offline demo commands: first demo car, open confirmed after approval, close confirmed, "
+          "two matching local receipts, zero provider calls")
+
+
 def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
     if mode == "mount-check":
         # Exercise the mounted directory under the same identity as the image CMD.
@@ -110,6 +135,8 @@ def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
     from mcp.types import LATEST_PROTOCOL_VERSION
 
     secret_file = "revoked-bearer" if mode == "revoked" else "test-bearer"
+    if mode == "commands":
+        secret_file = "control-bearer"
     bearer = bearer_dir / secret_file
     if S_IMODE(bearer.stat().st_mode) != 0o600:
         raise RuntimeError("expected a private fixture bearer (mode 0600)")
@@ -132,6 +159,9 @@ def probe(mode, *, data=Path("/data"), bearer_dir=Path("/fixture/bearers")):
         headers["MCP-Protocol-Version"] = LATEST_PROTOCOL_VERSION
     with rpc(headers, "notifications/initialized", id=None) as initialized:
         expect_status(initialized, "notifications/initialized", 202)
+    if mode == "commands":
+        demo_commands(headers, data)
+        return
     if mode == "provider-policy":
         provider_policy(headers, data)
         return

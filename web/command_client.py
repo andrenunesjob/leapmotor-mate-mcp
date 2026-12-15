@@ -1180,22 +1180,29 @@ def save_climate_schedule(*, enabled: bool, preset: str, start_hhmm: str, day_po
     on-car 2026-06-07, ClimaSchedulerT01): `set_climate_schedule` is fine — the historic code -2
     was an EXPIRED start_time, so we always anchor start_time to the next future occurrence.
 
-    Mate manages the climate schedule as a SINGLE entry (full-state replacement; it edits the
-    existing entry in place by reusing its `set_id`). `preset` ∈ cool|heat|vent|defrost|none — the
+    The browser edits the first appointment and preserves the others. `preset` ∈ cool|heat|vent|defrost|none — the
     validated app payloads (cool/heat LOCK temp 18/32; vent/defrost/none take a free `temperature`;
     vent = fresh-air intake, defrost = windshield-defrost flag wshld=2, none = neutral nohotcold/auto).
-    `day_positions`: ints 0=Sun..6=Sat ([] = one-time). enabled=False cancels (sends an empty list)."""
-    if not enabled:
-        return _session.execute(lambda api, vin: api.set_climate_schedule(vin, controls=[]))
-    spec = CLIMATE_PRESETS.get(preset)
-    if spec is None:
+    `day_positions`: ints 0=Sun..6=Sat ([] = one-time). enabled=False removes the first appointment."""
+    if enabled and preset not in CLIMATE_PRESETS:
         return False, f"unknown climate preset: {preset}"
-    import time as _t
-    cur = _session.get_climate_schedule() or []
-    set_id = cur[0].get("set_id") if (cur and cur[0].get("set_id")) else _mint_climate_set_id()
+    current = _session.get_climate_schedule()
+    if current is None:
+        return False, "Current schedule unavailable"
+    # The browser manages the first entry. Other appointments belong to the same full-list write.
+    controls = list(current[1:])
+    if enabled:
+        key = current[0].get("set_id") if current else None
+        controls.insert(0, build_climate_entry(preset, start_hhmm, day_positions, temperature, key))
+    return _session.execute(lambda api, vin: api.set_climate_schedule(vin, controls=controls))
+
+
+def build_climate_entry(preset, start_hhmm, day_positions, temperature, set_id=None):
+    spec = CLIMATE_PRESETS[preset]
+    set_id = set_id or _mint_climate_set_id()
     days = sorted({int(d) for d in day_positions})
     temp = spec["temperature"] or str(int(temperature if temperature is not None else 25))
-    entry = {
+    return {
         "circle": spec["circle"],
         "days": days,                                    # 0=Sun..6=Sat (confirmed on-car)
         "mode": spec["mode"],
@@ -1205,11 +1212,11 @@ def save_climate_schedule(*, enabled: bool, preset: str, start_hhmm: str, day_po
         "set_id": set_id,
         "start_time": _next_climate_start(days, start_hhmm),
         "temperature": temp,
-        "update_time": str(int(_t.time() * 1000)),
+        "update_time": str(int(time.time() * 1000)),
         "windlevel": spec["windlevel"],
         "wshld": spec["wshld"],
     }
-    return _session.execute(lambda api, vin: api.set_climate_schedule(vin, controls=[entry]))
+
 
 
 # ── One-touch prepare-car (cmd 360 immediate / 361 schedule) ──────────────────────────────────
@@ -1336,15 +1343,7 @@ def prepare_car_off() -> tuple:
     Uses Mate's individually-validated B10 off-commands (no untested 360 'off' payload). Best-effort:
     runs every step and reports any that failed (turning off something already off is a harmless no-op).
     (ac_off / seat_comfort / steering_heat_off / mirror_heat_off are defined below; resolved at call time.)"""
-    steps = [
-        ("A/C", ac_off),
-        ("seat vent driver", lambda: seat_comfort("vent", "driver", 0)),
-        ("seat vent copilot", lambda: seat_comfort("vent", "copilot", 0)),
-        ("seat heat driver", lambda: seat_comfort("heat", "driver", 0)),
-        ("seat heat copilot", lambda: seat_comfort("heat", "copilot", 0)),
-        ("steering", steering_heat_off),
-        ("mirror", mirror_heat_off),
-    ]
+    steps = prepare_off_steps()
     failed = []
     for name, fn in steps:
         try:
@@ -1355,6 +1354,18 @@ def prepare_car_off() -> tuple:
             failed.append(f"{name}: {e}")
     return (False, "; ".join(failed)) if failed else (True,
         "Cloud accepted; physical execution not confirmed")
+
+
+def prepare_off_steps():
+    return [
+        ("A/C", ac_off),
+        ("seat vent driver", lambda: seat_comfort("vent", "driver", 0)),
+        ("seat vent copilot", lambda: seat_comfort("vent", "copilot", 0)),
+        ("seat heat driver", lambda: seat_comfort("heat", "driver", 0)),
+        ("seat heat copilot", lambda: seat_comfort("heat", "copilot", 0)),
+        ("steering", steering_heat_off),
+        ("mirror", mirror_heat_off),
+    ]
 
 
 # `cycles` is the charge schedule's per-weekday mask: a 7-field comma string where field i is

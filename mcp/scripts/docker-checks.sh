@@ -189,6 +189,9 @@ client "$demo" disabled
 configure "$demo" "$scratch/demo"
 check_revocation "$demo" "$scratch/demo"
 client "$demo" demo
+printf 'control_enabled = true\n' >> "$scratch/demo/mcp/config.toml"
+(umask 077; in_app "$demo" python -m mate_mcp.tokens create --agent control-fixture --scopes read,control > "$scratch/demo-bearers/control-bearer")
+client "$demo" commands
 in_app -d "$demo" python "$client_path" stream
 wait_for test -f "$scratch/demo/get-open"
 started=$SECONDS

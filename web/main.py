@@ -6742,6 +6742,22 @@ def _simple_charge_scheduler() -> bool:
         capability_profile.parse_abilities((veh or {}).get("abilities")))
 
 
+def _schedule_write(fn):
+    """Capture the browser's selection before the executor can observe a different picker."""
+    import process_lock
+
+    vehicle, _ = db_reader.get_vehicle()
+
+    def write():
+        if not vehicle or not vehicle.get("vin"):
+            return False, "No vehicle selected"
+        with process_lock.schedule(vehicle["vin"], db_reader.DB_PATH):
+            ok, msg, _ = send_to_vehicle(vehicle, fn)
+            return ok, msg
+
+    return write
+
+
 @app.post("/api/charge-limit", response_class=HTMLResponse)
 async def set_charge_limit(request: Request):
     form = await request.form()
@@ -6754,7 +6770,7 @@ async def set_charge_limit(request: Request):
     import asyncio
     simple = _simple_charge_scheduler()
     ok, msg = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: command_client.set_charge_limit(percent, simple=simple)
+        None, _schedule_write(lambda: command_client.set_charge_limit(percent, simple=simple))
     )
     if ok:
         # Mirror the new limit into settings so the Overview hero shows the right "to X%" at once,
@@ -6795,15 +6811,17 @@ async def save_charge_schedule_api(request: Request):
         return HTMLResponse(f'<span style="color:#ef4444">✗ {t("sched_bad_time")}</span>', status_code=400)
     if not (50 <= soc <= 100):
         return HTMLResponse('<span style="color:#ef4444">✗ 50–100%</span>', status_code=400)
-    simple = _simple_charge_scheduler()
-    ok, msg = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: command_client.save_charge_schedule(
-            enabled=enabled, soc_limit=soc, start_time=start, end_time=end, cycles=cycles, simple=simple))
+    def save():
+        result = command_client.save_charge_schedule(
+            enabled=enabled, soc_limit=soc, start_time=start, end_time=end, cycles=cycles,
+            simple=_simple_charge_scheduler())
+        if result[0]:
+            # Update the same car's cached window before releasing the schedule lock.
+            db_reader.set_charge_schedule_window(enabled, start, end)
+        return result
+
+    ok, msg = await asyncio.get_event_loop().run_in_executor(None, _schedule_write(save))
     if ok:
-        # Refresh the Overview's cached window straight away (#173). The poller re-reads it from the
-        # car only every 30 min; without this the chip would keep showing the OLD times right after
-        # you changed them here, which reads as a bug rather than as a cache.
-        db_reader.set_charge_schedule_window(enabled, start, end)
         return HTMLResponse(f'<span style="color:#22c55e">✓ {t("sched_saved")}</span>',
                             headers={"HX-Trigger": "chargeScheduleSaved"})
     return HTMLResponse(_cmd_error_html(msg))
@@ -6812,7 +6830,7 @@ async def save_charge_schedule_api(request: Request):
 @app.get("/api/climate-schedule")
 async def get_climate_schedule_api():
     """Current climate (pre-conditioning) schedule (read-only) — populates the Scheduling-page form.
-    Returns the first entry (Mate manages a single climate schedule) or {}."""
+    Returns the first entry (Mate edits the first climate schedule) or {}."""
     import asyncio
     sched = await asyncio.get_event_loop().run_in_executor(None, command_client.get_climate_schedule)
     return (sched or [{}])[0] if sched else {}
@@ -6822,8 +6840,7 @@ async def get_climate_schedule_api():
 async def save_climate_schedule_api(request: Request):
     """Write the climate (pre-conditioning) schedule (cmd 171). WORKS on the B10 — the historic
     code -2 was an expired start_time (ClimaSchedulerT01, solved 2026-06-07); save_climate_schedule
-    anchors start_time to the next future occurrence. Mate manages a single climate entry (full
-    replacement). `preset` ∈ cool|heat|vent|defrost|none; `days` are 0=Sun..6=Sat. Fired only on save."""
+    anchors start_time to the next future occurrence. Mate edits the first climate entry. `preset` ∈ cool|heat|vent|defrost|none; `days` are 0=Sun..6=Sat. Fired only on save."""
     import re, asyncio
     form = await request.form()
     enabled = (form.get("enabled") or "") in ("1", "on", "true", "True")
@@ -6840,9 +6857,9 @@ async def save_climate_schedule_api(request: Request):
     if enabled and not re.match(r"^\d{2}:\d{2}$", start):
         return HTMLResponse(f'<span style="color:#ef4444">✗ {t("sched_bad_time")}</span>', status_code=400)
     ok, msg = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: command_client.save_climate_schedule(
+        None, _schedule_write(lambda: command_client.save_climate_schedule(
             enabled=enabled, preset=preset, start_hhmm=start or "07:00",
-            day_positions=days, temperature=temp))
+            day_positions=days, temperature=temp)))
     if ok:
         return HTMLResponse(f'<span style="color:#22c55e">✓ {t("sched_saved")}</span>',
                             headers={"HX-Trigger": "climateScheduleSaved"})
@@ -6903,7 +6920,9 @@ async def save_prepare_car_schedule_api(request: Request):
         return HTMLResponse(f'<span style="color:#ef4444">✗ {t("prep_pick_one")}</span>', status_code=400)
 
     def _save():
-        cur = command_client.get_prepare_car_schedule() or []
+        cur = command_client.get_prepare_car_schedule()
+        if cur is None:
+            return False, "Current schedule unavailable"
         entry = command_client.build_prepare_entry(
             bundle=bundle, start_hhmm=start, day_positions=days, set_id=set_id)
         others = []
@@ -6915,7 +6934,7 @@ async def save_prepare_car_schedule_api(request: Request):
             others.append(e)
         return command_client.set_prepare_car_schedule(others + [entry])
 
-    ok, msg = await asyncio.get_event_loop().run_in_executor(None, _save)
+    ok, msg = await asyncio.get_event_loop().run_in_executor(None, _schedule_write(_save))
     if ok:
         return HTMLResponse(f'<span style="color:#22c55e">✓ {t("sched_saved")}</span>',
                             headers={"HX-Trigger": "prepareCarSaved"})
@@ -6931,7 +6950,9 @@ async def delete_prepare_car_schedule_api(request: Request):
     set_id = (form.get("set_id") or "").strip()
 
     def _del():
-        cur = command_client.get_prepare_car_schedule() or []
+        cur = command_client.get_prepare_car_schedule()
+        if cur is None:
+            return False, "Current schedule unavailable"
         remaining = []
         for e in cur:
             if e.get("set_id") == set_id:
@@ -6941,7 +6962,7 @@ async def delete_prepare_car_schedule_api(request: Request):
             remaining.append(e)
         return command_client.set_prepare_car_schedule(remaining)
 
-    ok, msg = await asyncio.get_event_loop().run_in_executor(None, _del)
+    ok, msg = await asyncio.get_event_loop().run_in_executor(None, _schedule_write(_del))
     if ok:
         return HTMLResponse(f'<span style="color:#22c55e">✓ {t("sched_saved")}</span>',
                             headers={"HX-Trigger": "prepareCarSaved"})
@@ -6980,7 +7001,15 @@ async def save_ready_automation_api(request: Request):
     """Save the Ready-triggered automation config — read by the POLLER every poll (not by this
     process); nothing is actuated here, this only persists settings."""
     form = await request.form()
-    db_reader.save_ready_automation_config(form)
+    import asyncio
+
+    def save():
+        db_reader.save_ready_automation_config(form)
+        return True, ""
+
+    ok, msg = await asyncio.get_event_loop().run_in_executor(None, _schedule_write(save))
+    if not ok:
+        return HTMLResponse(_cmd_error_html(msg))
     t = i18n.get_t(db_reader.get_language())
     return HTMLResponse(f'<span style="color:#22c55e">✓ {t("ready_saved")}</span>')
 
